@@ -3,6 +3,7 @@ import { Check, Pencil, Smartphone, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatDateTimeVN, formatVND } from "@/lib/format";
 import type { ApprovePendingEntryInput } from "@/services/cloud/inboxService";
@@ -167,12 +168,10 @@ export function InboxReviewCard({
                   <label className="text-[11px] font-medium text-slate-600">
                     Số tiền (VNĐ)
                   </label>
-                  <Input
-                    type="number"
-                    min="1000"
+                  <CurrencyInput
                     value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
-                    className="h-8 bg-white text-xs tabular-nums"
+                    onValueChange={setAmount}
+                    className="h-8 bg-white text-xs font-semibold"
                   />
                 </div>
 

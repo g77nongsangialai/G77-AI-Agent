@@ -8,6 +8,19 @@ const numberFormatter = new Intl.NumberFormat("vi-VN", {
   maximumFractionDigits: 2,
 });
 
+export function formatMoneyInput(raw: string | number | null | undefined): string {
+  if (raw === null || raw === undefined) return "";
+  const digits = String(raw).replace(/\D/g, "");
+  if (!digits) return "";
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+}
+
+export function parseMoneyInput(formatted: string | number | null | undefined): number {
+  if (formatted === null || formatted === undefined) return 0;
+  const digits = String(formatted).replace(/\D/g, "");
+  return digits ? Number(digits) : 0;
+}
+
 export function formatVND(amount: number): string {
   return vndFormatter.format(amount);
 }

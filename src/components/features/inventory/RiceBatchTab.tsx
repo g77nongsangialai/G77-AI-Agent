@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatKg, formatVND } from "@/lib/format";
 import { inventoryService } from "@/services/local";
@@ -287,13 +288,10 @@ export function RiceBatchTab() {
                 <label className="text-xs font-medium text-slate-700">
                   Đơn giá nhập (VNĐ/kg) *
                 </label>
-                <Input
-                  type="number"
-                  step="100"
-                  min="0"
+                <CurrencyInput
                   value={costPerKg}
-                  onChange={(e) => setCostPerKg(e.target.value)}
-                  className="tabular-nums"
+                  onValueChange={setCostPerKg}
+                  placeholder="VD: 22.000"
                   required
                 />
               </div>
@@ -342,14 +340,10 @@ export function RiceBatchTab() {
                     <label className="text-xs font-medium text-slate-700">
                       Số tiền trả trước (VNĐ) *
                     </label>
-                    <Input
-                      type="number"
-                      min="1000"
-                      max={Math.max(0, estimatedValue - 1)}
+                    <CurrencyInput
                       value={paidAmount}
-                      onChange={(e) => setPaidAmount(e.target.value)}
+                      onValueChange={setPaidAmount}
                       placeholder={`Nhỏ hơn ${formatVND(estimatedValue)}`}
-                      className="tabular-nums"
                       required
                     />
                   </div>
@@ -429,12 +423,10 @@ export function RiceBatchTab() {
               <label className="text-xs font-medium text-slate-700">
                 Số tiền chi trả (VNĐ)
               </label>
-              <Input
-                type="number"
-                min="1000"
+              <CurrencyInput
                 value={payDebtAmount}
-                onChange={(e) => setPayDebtAmount(e.target.value)}
-                className="w-44 bg-white tabular-nums"
+                onValueChange={setPayDebtAmount}
+                className="w-44 bg-white font-semibold"
               />
             </div>
             <div className="space-y-1">
@@ -685,17 +677,14 @@ export function RiceBatchTab() {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Giá vốn (VNĐ/kg)</label>
-                <Input
-                  type="number"
-                  step="100"
+                <CurrencyInput
                   value={editingBatch.cost_per_kg}
-                  onChange={(e) =>
+                  onValueChange={(raw) =>
                     setEditingBatch({
                       ...editingBatch,
-                      cost_per_kg: Number(e.target.value),
+                      cost_per_kg: raw ? Number(raw) : 0,
                     })
                   }
-                  className="tabular-nums"
                 />
               </div>
               <div className="space-y-1.5">

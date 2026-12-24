@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatCount, formatVND } from "@/lib/format";
 import { inventoryService } from "@/services/local";
@@ -244,32 +245,26 @@ export function ProductSkuTab() {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Giá bán lẻ (VNĐ)</label>
-                <Input
-                  type="number"
-                  step="1000"
+                <CurrencyInput
                   value={editingSku.retail_price}
-                  onChange={(e) =>
+                  onValueChange={(raw) =>
                     setEditingSku({
                       ...editingSku,
-                      retail_price: Number(e.target.value),
+                      retail_price: raw ? Number(raw) : 0,
                     })
                   }
-                  className="tabular-nums"
                 />
               </div>
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Giá bán sỉ (VNĐ)</label>
-                <Input
-                  type="number"
-                  step="1000"
+                <CurrencyInput
                   value={editingSku.wholesale_price}
-                  onChange={(e) =>
+                  onValueChange={(raw) =>
                     setEditingSku({
                       ...editingSku,
-                      wholesale_price: Number(e.target.value),
+                      wholesale_price: raw ? Number(raw) : 0,
                     })
                   }
-                  className="tabular-nums"
                 />
               </div>
             </div>
@@ -382,13 +377,9 @@ export function ProductSkuTab() {
                 <label className="text-xs font-medium text-slate-700">
                   Giá bán lẻ (VNĐ) *
                 </label>
-                <Input
-                  type="number"
-                  min="1000"
-                  step="1000"
+                <CurrencyInput
                   value={retailPrice}
-                  onChange={(e) => setRetailPrice(e.target.value)}
-                  className="tabular-nums"
+                  onValueChange={setRetailPrice}
                   required
                 />
               </div>
@@ -396,13 +387,9 @@ export function ProductSkuTab() {
                 <label className="text-xs font-medium text-slate-700">
                   Giá bán sỉ (VNĐ) *
                 </label>
-                <Input
-                  type="number"
-                  min="1000"
-                  step="1000"
+                <CurrencyInput
                   value={wholesalePrice}
-                  onChange={(e) => setWholesalePrice(e.target.value)}
-                  className="tabular-nums"
+                  onValueChange={setWholesalePrice}
                   required
                 />
               </div>

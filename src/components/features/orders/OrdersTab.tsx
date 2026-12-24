@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatVND } from "@/lib/format";
 import { inventoryService, orderService, type OrderView } from "@/services/local";
@@ -460,17 +461,14 @@ export function OrdersTab() {
                       />
                     </div>
                     <div className="md:col-span-2">
-                      <Input
-                        type="number"
-                        min="0"
-                        step="1000"
+                      <CurrencyInput
                         value={line.unit_price}
-                        onChange={(e) =>
+                        onValueChange={(raw) =>
                           updateLine(idx, {
-                            unit_price: Math.max(0, Number(e.target.value)),
+                            unit_price: raw ? Number(raw) : 0,
                           })
                         }
-                        className="tabular-nums text-xs"
+                        className="text-xs"
                         placeholder="Đơn giá"
                       />
                     </div>
@@ -508,9 +506,9 @@ export function OrdersTab() {
                   }
                   className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900"
                 >
-                  <option value="paid">Thu đủ ngay (`paid`)</option>
-                  <option value="partial">Thu 1 phần + Ghi nợ (`partial`)</option>
-                  <option value="pending">Ghi nợ toàn bộ (`pending`)</option>
+                  <option value="paid">Thu đủ ngay</option>
+                  <option value="partial">Thu 1 phần + Ghi nợ</option>
+                  <option value="pending">Ghi nợ toàn bộ</option>
                 </select>
               </div>
 
@@ -519,13 +517,10 @@ export function OrdersTab() {
                   <label className="text-xs font-medium text-slate-700">
                     Số tiền khách trả trước (VNĐ) *
                   </label>
-                  <Input
-                    type="number"
-                    min="1000"
-                    max={Math.max(0, totalAmount - 1)}
+                  <CurrencyInput
                     value={partialPaidAmount}
-                    onChange={(e) => setPartialPaidAmount(e.target.value)}
-                    className="tabular-nums"
+                    onValueChange={setPartialPaidAmount}
+                    placeholder="VD: 100.000"
                     required
                   />
                 </div>
@@ -639,13 +634,10 @@ export function OrdersTab() {
                 <label className="text-xs font-medium text-slate-700">
                   Số tiền thu (VNĐ)
                 </label>
-                <Input
-                  type="number"
-                  min="1000"
-                  max={collectingOrder.debt_amount}
+                <CurrencyInput
                   value={collectAmount}
-                  onChange={(e) => setCollectAmount(e.target.value)}
-                  className="w-44 bg-white tabular-nums"
+                  onValueChange={setCollectAmount}
+                  className="w-44 bg-white font-semibold"
                 />
               </div>
               <div className="space-y-1">

@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatDateTimeVN, formatVND } from "@/lib/format";
 import { financeService } from "@/services/local/financeService";
@@ -397,15 +398,12 @@ export function TransactionHistoryTab() {
 
             <div className="space-y-1.5">
               <label className="text-sm font-medium text-slate-700">Số tiền (VNĐ)</label>
-              <Input
-                type="number"
-                min="1000"
-                step="1000"
+              <CurrencyInput
                 value={editingTx.amount}
-                onChange={(e) =>
-                  setEditingTx({ ...editingTx, amount: Number(e.target.value) })
+                onValueChange={(raw) =>
+                  setEditingTx({ ...editingTx, amount: raw ? Number(raw) : 0 })
                 }
-                className="tabular-nums font-bold"
+                className="font-bold"
               />
             </div>
 

@@ -16,8 +16,8 @@ const TABS: Array<{
   icon: typeof Wallet;
 }> = [
   { key: "cashflow", label: "Thu chi", icon: Wallet },
+  { key: "advances", label: "Ai đang thiếu tiền", icon: UserCheck },
   { key: "accounts", label: "Tài khoản & Danh mục", icon: Landmark },
-  { key: "advances", label: "Ứng & Hoàn ứng", icon: UserCheck },
   { key: "history", label: "Lịch sử & Nhật ký", icon: History },
 ];
 

@@ -10,6 +10,7 @@ import type {
   AccountType,
   AuditLog,
   CategoryFlowType,
+  Customer,
   FinancialTransaction,
   FinancialTxType,
   TransactionCategory,
@@ -50,6 +51,7 @@ export interface CreateFinanceTxInput {
   category: string;
   amount: number;
   related_person?: string | null;
+  reference_type?: string | null;
   tx_date: string;
   note?: string | null;
 }
@@ -73,11 +75,30 @@ export interface TransactionFilter {
 
 export interface StaffAdvanceSummary {
   related_person: string;
+  /** Tổng tiền nhân viên tự bỏ túi chi hộ cho shop */
+  total_staff_paid: number;
+  /** Tổng tiền shop đã chuyển trả lại cho nhân viên */
+  total_shop_repaid: number;
+  /** Shop còn đang thiếu nhân viên (> 0 là shop cần trả lại) */
+  shop_owes_staff: number;
+  /** Tổng tiền nhân viên tạm ứng từ quỹ shop */
   total_advanced: number;
+  /** Tổng tiền nhân viên đã hoàn trả về quỹ shop */
   total_reimbursed: number;
+  /** Nhân viên còn đang giữ của shop (> 0 là nhân viên cần nộp lại) */
+  staff_owes_shop: number;
+  /** Tổng số còn tồn đọng (tương thích ngược) */
   outstanding: number;
   tx_count: number;
   last_tx_date: string;
+}
+
+export interface DebtOverview {
+  staffSummaries: StaffAdvanceSummary[];
+  debtCustomers: Customer[];
+  totalShopOwesStaff: number;
+  totalStaffOwesShop: number;
+  totalCustomersOweShop: number;
 }
 
 export interface AccountReconciliationRow {
@@ -109,17 +130,29 @@ function buildTxCode(type: FinancialTxType, isAdjustment = false): string {
 /**
  * Quy ước biến động số dư tài khoản nguồn cho từng loại giao dịch:
  * - income: +amount
- * - reimbursement (hoàn ứng về quỹ): +amount
  * - expense: -amount
- * - advance (nhân viên tạm ứng từ quỹ): -amount
  * - transfer: -amount ở account_id và +amount ở to_account_id
+ * - advance + reference_type='staff_paid_for_shop' (nhân viên tự bỏ tiền túi chi hộ): 0 (quỹ shop chưa chi)
+ * - advance (shop ứng tiền quỹ cho nhân viên): -amount
+ * - reimbursement + reference_type='shop_repay_staff' (shop trả lại tiền chi hộ cho NV): -amount
+ * - reimbursement (nhân viên nộp tiền tạm ứng về quỹ): +amount
  */
-function getSourceAccountDelta(
+export function getSourceAccountDelta(
   type: FinancialTxType,
-  amount: number
+  amount: number,
+  referenceType?: string | null
 ): number {
-  if (type === "income" || type === "reimbursement") return amount;
-  return -amount;
+  if (type === "income") return amount;
+  if (type === "expense" || type === "transfer") return -amount;
+  if (type === "advance") {
+    if (referenceType === "staff_paid_for_shop") return 0;
+    return -amount;
+  }
+  if (type === "reimbursement") {
+    if (referenceType === "shop_repay_staff") return -amount;
+    return amount;
+  }
+  return 0;
 }
 
 export const financeService = {
@@ -465,7 +498,7 @@ export const financeService = {
       !input.related_person?.trim()
     ) {
       throw new Error(
-        "Giao dịch Ứng trước / Hoàn ứng bắt buộc ghi rõ tên nhân viên (related_person)."
+        "Giao dịch Chi hộ / Ứng tiền / Hoàn ứng bắt buộc ghi rõ tên nhân viên."
       );
     }
 
@@ -480,7 +513,7 @@ export const financeService = {
       category: input.category.trim() || "Giao dịch tài chính",
       amount,
       related_person: input.related_person?.trim() || null,
-      reference_type: null,
+      reference_type: input.reference_type?.trim() || null,
       reference_id: null,
       tx_date: input.tx_date,
       is_confirmed: 1,
@@ -492,7 +525,7 @@ export const financeService = {
       sync_status: "local",
     };
 
-    const srcDelta = getSourceAccountDelta(tx.type, tx.amount);
+    const srcDelta = getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
 
     return runInTransaction(async (db, store) => {
       if (db) {
@@ -502,16 +535,13 @@ export const financeService = {
         );
         const srcAcc = srcRows[0];
         if (!srcAcc) throw new Error("Tài khoản nguồn không tồn tại.");
-        if (srcDelta < 0 && srcAcc.current_balance + srcDelta < 0) {
-          throw new Error(
-            `Số dư tài khoản "${srcAcc.name}" không đủ (còn ${srcAcc.current_balance.toLocaleString("vi-VN")}đ).`
+
+        if (srcDelta !== 0) {
+          await db.execute(
+            "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+            [srcDelta, now, srcAcc.id]
           );
         }
-
-        await db.execute(
-          "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
-          [srcDelta, now, srcAcc.id]
-        );
 
         if (tx.type === "transfer" && tx.to_account_id) {
           const destRows = await db.select<Account[]>(
@@ -528,7 +558,7 @@ export const financeService = {
         await db.execute(
           `INSERT INTO financial_transactions
             (id, tx_code, type, account_id, to_account_id, category_id, category, amount, related_person, reference_type, reference_id, tx_date, is_confirmed, adjustment_of_id, note, created_at, updated_at, created_by, sync_status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, NULL, $10, 1, NULL, $11, $12, $13, 'admin', 'local')`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, 1, NULL, $12, $13, $14, 'admin', 'local')`,
           [
             tx.id,
             tx.tx_code,
@@ -539,6 +569,7 @@ export const financeService = {
             tx.category,
             tx.amount,
             tx.related_person,
+            tx.reference_type,
             tx.tx_date,
             tx.note,
             now,
@@ -565,11 +596,6 @@ export const financeService = {
 
       const srcAcc = store.accounts.find((a) => a.id === tx.account_id);
       if (!srcAcc) throw new Error("Tài khoản nguồn không tồn tại.");
-      if (srcDelta < 0 && srcAcc.current_balance + srcDelta < 0) {
-        throw new Error(
-          `Số dư tài khoản "${srcAcc.name}" không đủ (còn ${srcAcc.current_balance.toLocaleString("vi-VN")}đ).`
-        );
-      }
 
       if (tx.type === "transfer" && tx.to_account_id) {
         const destAcc = store.accounts.find((a) => a.id === tx.to_account_id);
@@ -578,8 +604,10 @@ export const financeService = {
         destAcc.updated_at = now;
       }
 
-      srcAcc.current_balance += srcDelta;
-      srcAcc.updated_at = now;
+      if (srcDelta !== 0) {
+        srcAcc.current_balance += srcDelta;
+        srcAcc.updated_at = now;
+      }
       store.financialTransactions.unshift(tx);
 
       store.auditLogs.unshift({
@@ -677,7 +705,7 @@ export const financeService = {
         sync_status: "local",
       };
 
-      const srcDelta = getSourceAccountDelta(adjTx.type, adjTx.amount);
+      const srcDelta = getSourceAccountDelta(adjTx.type, adjTx.amount, adjTx.reference_type);
 
       if (db) {
         const srcAcc = (
@@ -686,14 +714,13 @@ export const financeService = {
           ])
         )[0];
         if (!srcAcc) throw new Error("Tài khoản điều chỉnh không tồn tại.");
-        if (srcDelta < 0 && srcAcc.current_balance + srcDelta < 0) {
-          throw new Error(`Số dư tài khoản "${srcAcc.name}" không đủ để điều chỉnh giảm.`);
-        }
 
-        await db.execute(
-          "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
-          [srcDelta, now, adjTx.account_id]
-        );
+        if (srcDelta !== 0) {
+          await db.execute(
+            "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+            [srcDelta, now, adjTx.account_id]
+          );
+        }
         if (adjTx.type === "transfer" && adjTx.to_account_id) {
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
@@ -748,12 +775,11 @@ export const financeService = {
 
       const srcAcc = store.accounts.find((a) => a.id === adjTx.account_id);
       if (!srcAcc) throw new Error("Tài khoản điều chỉnh không tồn tại.");
-      if (srcDelta < 0 && srcAcc.current_balance + srcDelta < 0) {
-        throw new Error(`Số dư tài khoản "${srcAcc.name}" không đủ để điều chỉnh giảm.`);
-      }
 
-      srcAcc.current_balance += srcDelta;
-      srcAcc.updated_at = now;
+      if (srcDelta !== 0) {
+        srcAcc.current_balance += srcDelta;
+        srcAcc.updated_at = now;
+      }
 
       if (adjTx.type === "transfer" && adjTx.to_account_id) {
         const destAcc = store.accounts.find((a) => a.id === adjTx.to_account_id);
@@ -798,16 +824,39 @@ export const financeService = {
       const person = (tx.related_person || "Chưa rõ tên").trim();
       const existing = map.get(person) ?? {
         related_person: person,
+        total_staff_paid: 0,
+        total_shop_repaid: 0,
+        shop_owes_staff: 0,
         total_advanced: 0,
         total_reimbursed: 0,
+        staff_owes_shop: 0,
         outstanding: 0,
         tx_count: 0,
         last_tx_date: tx.tx_date,
       };
 
-      if (tx.type === "advance") existing.total_advanced += tx.amount;
-      if (tx.type === "reimbursement") existing.total_reimbursed += tx.amount;
-      existing.outstanding = existing.total_advanced - existing.total_reimbursed;
+      if (tx.type === "advance") {
+        if (tx.reference_type === "staff_paid_for_shop") {
+          existing.total_staff_paid += tx.amount;
+        } else {
+          existing.total_advanced += tx.amount;
+        }
+      }
+      if (tx.type === "reimbursement") {
+        if (tx.reference_type === "shop_repay_staff") {
+          existing.total_shop_repaid += tx.amount;
+        } else {
+          existing.total_reimbursed += tx.amount;
+        }
+      }
+
+      existing.shop_owes_staff =
+        existing.total_staff_paid - existing.total_shop_repaid;
+      existing.staff_owes_shop =
+        existing.total_advanced - existing.total_reimbursed;
+      existing.outstanding =
+        Math.max(0, existing.shop_owes_staff) +
+        Math.max(0, existing.staff_owes_shop);
       existing.tx_count += 1;
       if (tx.tx_date > existing.last_tx_date) existing.last_tx_date = tx.tx_date;
 
@@ -815,6 +864,45 @@ export const financeService = {
     }
 
     return Array.from(map.values()).sort((a, b) => b.outstanding - a.outstanding);
+  },
+
+  async getDebtOverview(): Promise<DebtOverview> {
+    const [staffSummaries, db] = await Promise.all([
+      this.getStaffAdvanceSummaries(),
+      getSqliteClient(),
+    ]);
+
+    let debtCustomers: Customer[] = [];
+    if (db) {
+      debtCustomers = await db.select<Customer[]>(
+        "SELECT * FROM customers WHERE receivable_balance > 0 ORDER BY receivable_balance DESC"
+      );
+    } else {
+      debtCustomers = getInMemorySeedStore()
+        .customers.filter((c) => c.receivable_balance > 0)
+        .sort((a, b) => b.receivable_balance - a.receivable_balance);
+    }
+
+    const totalShopOwesStaff = staffSummaries.reduce(
+      (sum, item) => sum + Math.max(0, item.shop_owes_staff),
+      0
+    );
+    const totalStaffOwesShop = staffSummaries.reduce(
+      (sum, item) => sum + Math.max(0, item.staff_owes_shop),
+      0
+    );
+    const totalCustomersOweShop = debtCustomers.reduce(
+      (sum, c) => sum + c.receivable_balance,
+      0
+    );
+
+    return {
+      staffSummaries,
+      debtCustomers,
+      totalShopOwesStaff,
+      totalStaffOwesShop,
+      totalCustomersOweShop,
+    };
   },
 
   async listAuditLogs(): Promise<AuditLog[]> {
@@ -844,7 +932,7 @@ export const financeService = {
       for (const tx of txs) {
         if (tx.is_confirmed !== 1) continue;
         if (tx.account_id === acc.id) {
-          computed += getSourceAccountDelta(tx.type, tx.amount);
+          computed += getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
         }
         if (tx.type === "transfer" && tx.to_account_id === acc.id) {
           computed += tx.amount;
@@ -1078,16 +1166,11 @@ function recalculateAllAccountBalancesMemory(
     for (const tx of store.financialTransactions) {
       if (tx.is_confirmed !== 1) continue;
       if (tx.account_id === acc.id) {
-        balance += getSourceAccountDelta(tx.type, tx.amount);
+        balance += getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
       }
       if (tx.type === "transfer" && tx.to_account_id === acc.id) {
         balance += tx.amount;
       }
-    }
-    if (balance < 0) {
-      throw new Error(
-        `Không thể lưu vì làm âm số dư tài khoản "${acc.name}" (${balance.toLocaleString("vi-VN")}đ).`
-      );
     }
     acc.current_balance = balance;
     acc.updated_at = now;
@@ -1106,16 +1189,11 @@ async function recalculateAllAccountBalancesSqlite(
     let balance = acc.opening_balance;
     for (const tx of txs) {
       if (tx.account_id === acc.id) {
-        balance += getSourceAccountDelta(tx.type, tx.amount);
+        balance += getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
       }
       if (tx.type === "transfer" && tx.to_account_id === acc.id) {
         balance += tx.amount;
       }
-    }
-    if (balance < 0) {
-      throw new Error(
-        `Không thể lưu vì làm âm số dư tài khoản "${acc.name}" (${balance.toLocaleString("vi-VN")}đ).`
-      );
     }
     await db.execute(
       "UPDATE accounts SET current_balance = $1, updated_at = $2 WHERE id = $3",

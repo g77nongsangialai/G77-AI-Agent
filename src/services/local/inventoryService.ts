@@ -201,11 +201,6 @@ export const inventoryService = {
           );
           const acc = accounts[0];
           if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
-          if (acc.current_balance < effectivePaid) {
-            throw new Error(
-              `Số dư tài khoản "${acc.name}" không đủ để thanh toán.`
-            );
-          }
 
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance - $1, updated_at = $2 WHERE id = $3",
@@ -259,11 +254,6 @@ export const inventoryService = {
         if (effectivePaid > 0 && input.account_id) {
           const acc = store.accounts.find((a) => a.id === input.account_id);
           if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
-          if (acc.current_balance < effectivePaid) {
-            throw new Error(
-              `Số dư tài khoản "${acc.name}" không đủ để thanh toán.`
-            );
-          }
           acc.current_balance -= effectivePaid;
           acc.updated_at = now;
 
@@ -382,9 +372,6 @@ export const inventoryService = {
           );
           const acc = accs[0];
           if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
-          if (acc.current_balance < effectivePaid) {
-            throw new Error(`Số dư tài khoản "${acc.name}" không đủ.`);
-          }
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance - $1, updated_at = $2 WHERE id = $3",
             [effectivePaid, now, acc.id]
@@ -443,9 +430,6 @@ export const inventoryService = {
       if (effectivePaid > 0 && input.account_id) {
         const acc = store.accounts.find((a) => a.id === input.account_id);
         if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
-        if (acc.current_balance < effectivePaid) {
-          throw new Error(`Số dư tài khoản "${acc.name}" không đủ.`);
-        }
         acc.current_balance -= effectivePaid;
         acc.updated_at = now;
 
@@ -1009,9 +993,6 @@ export const inventoryService = {
           ])
         )[0];
         if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
-        if (acc.current_balance < payAmount) {
-          throw new Error(`Số dư tài khoản "${acc.name}" không đủ để trả nợ NCC.`);
-        }
 
         await db.execute(
           "UPDATE accounts SET current_balance = current_balance - $1, updated_at = $2 WHERE id = $3",
@@ -1061,9 +1042,6 @@ export const inventoryService = {
       if (!batch) throw new Error("Không tìm thấy lô gạo.");
       const acc = store.accounts.find((a) => a.id === input.account_id);
       if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
-      if (acc.current_balance < payAmount) {
-        throw new Error(`Số dư tài khoản "${acc.name}" không đủ để trả nợ NCC.`);
-      }
 
       const prevStatus = batch.payment_status;
       acc.current_balance -= payAmount;

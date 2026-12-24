@@ -11,6 +11,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { SideDrawer } from "@/components/ui/drawer";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatCount, formatVND } from "@/lib/format";
 import { inventoryService } from "@/services/local";
@@ -234,18 +235,14 @@ export function PackagingInventoryTab() {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Đơn giá (VNĐ/túi)</label>
-                <Input
-                  type="number"
-                  min="0"
-                  step="50"
+                <CurrencyInput
                   value={editingBag.unit_cost}
-                  onChange={(e) =>
+                  onValueChange={(raw) =>
                     setEditingBag({
                       ...editingBag,
-                      unit_cost: Number(e.target.value),
+                      unit_cost: raw ? Number(raw) : 0,
                     })
                   }
-                  className="tabular-nums"
                 />
               </div>
               <div className="space-y-1.5">
@@ -315,13 +312,9 @@ export function PackagingInventoryTab() {
                 <label className="text-xs font-medium text-slate-700">
                   Đơn giá nhập (VNĐ/túi) *
                 </label>
-                <Input
-                  type="number"
-                  min="0"
-                  step="50"
+                <CurrencyInput
                   value={unitCost}
-                  onChange={(e) => setUnitCost(e.target.value)}
-                  className="tabular-nums"
+                  onValueChange={setUnitCost}
                   required
                 />
               </div>

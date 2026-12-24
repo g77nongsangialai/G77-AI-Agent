@@ -20,6 +20,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatVND } from "@/lib/format";
 import {
@@ -199,11 +200,11 @@ export function AiQuickEntryPanel() {
                   }
                   className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-2.5 text-xs"
                 >
-                  <option value="income">Thu tiền (`income`)</option>
-                  <option value="expense">Chi phí (`expense`)</option>
-                  <option value="advance">NV ứng trước (`advance`)</option>
-                  <option value="reimbursement">Hoàn ứng (`reimbursement`)</option>
-                  <option value="transfer">Chuyển nội bộ (`transfer`)</option>
+                  <option value="income">Thu tiền</option>
+                  <option value="expense">Chi phí</option>
+                  <option value="advance">NV ứng trước / Chi hộ</option>
+                  <option value="reimbursement">Hoàn ứng</option>
+                  <option value="transfer">Chuyển nội bộ</option>
                 </select>
               </div>
 
@@ -211,14 +212,12 @@ export function AiQuickEntryPanel() {
                 <label className="text-[11px] font-medium text-slate-700">
                   Số tiền (VNĐ)
                 </label>
-                <Input
-                  type="number"
-                  min="1000"
+                <CurrencyInput
                   value={draft.amount}
-                  onChange={(e) =>
-                    setDraft({ ...draft, amount: Number(e.target.value) || 0 })
+                  onValueChange={(raw) =>
+                    setDraft({ ...draft, amount: raw ? Number(raw) : 0 })
                   }
-                  className="bg-white tabular-nums text-xs font-bold"
+                  className="bg-white text-xs font-bold"
                 />
               </div>
 

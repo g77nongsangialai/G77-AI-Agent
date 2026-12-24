@@ -5,6 +5,9 @@ import {
   ArrowLeftRight,
   CheckCircle2,
   Plus,
+  UserCheck,
+  Users,
+  Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,14 +17,63 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatVND } from "@/lib/format";
 import { financeService } from "@/services/local/financeService";
 import type { FinancialTxType } from "@/types/domain";
 
+type CashflowFormMode =
+  | "income"
+  | "expense"
+  | "transfer"
+  | "staff_paid_for_shop"
+  | "shop_repay_staff"
+  | "shop_advance_staff"
+  | "staff_return_shop";
+
+function resolveModeToTx(mode: CashflowFormMode): {
+  type: FinancialTxType;
+  reference_type: string | null;
+  needsPerson: boolean;
+} {
+  switch (mode) {
+    case "income":
+      return { type: "income", reference_type: null, needsPerson: false };
+    case "expense":
+      return { type: "expense", reference_type: null, needsPerson: false };
+    case "transfer":
+      return { type: "transfer", reference_type: null, needsPerson: false };
+    case "staff_paid_for_shop":
+      return {
+        type: "advance",
+        reference_type: "staff_paid_for_shop",
+        needsPerson: true,
+      };
+    case "shop_repay_staff":
+      return {
+        type: "reimbursement",
+        reference_type: "shop_repay_staff",
+        needsPerson: true,
+      };
+    case "shop_advance_staff":
+      return {
+        type: "advance",
+        reference_type: "shop_advance_staff",
+        needsPerson: true,
+      };
+    case "staff_return_shop":
+      return {
+        type: "reimbursement",
+        reference_type: "staff_return_shop",
+        needsPerson: true,
+      };
+  }
+}
+
 export function CashflowTab() {
   const queryClient = useQueryClient();
-  const [txType, setTxType] = useState<FinancialTxType>("expense");
+  const [formMode, setFormMode] = useState<CashflowFormMode>("expense");
   const [accountId, setAccountId] = useState("");
   const [toAccountId, setToAccountId] = useState("");
   const [categoryId, setCategoryId] = useState("");
@@ -46,7 +98,12 @@ export function CashflowTab() {
     queryKey: ["finance", "transactions"],
     queryFn: () => financeService.listTransactions(),
   });
+  const { data: debtOverview } = useQuery({
+    queryKey: ["finance", "debt-overview"],
+    queryFn: () => financeService.getDebtOverview(),
+  });
 
+  const resolved = resolveModeToTx(formMode);
   const activeAccounts = accounts.filter((a) => a.is_active === 1);
   const selectedAccountId = accountId || activeAccounts[0]?.id || "";
   const selectedToAccountId =
@@ -55,8 +112,8 @@ export function CashflowTab() {
     "";
 
   const matchingCategories = categories.filter((c) => {
-    if (txType === "income") return c.flow_type === "income";
-    if (txType === "expense") return c.flow_type === "expense";
+    if (resolved.type === "income") return c.flow_type === "income";
+    if (resolved.type === "expense") return c.flow_type === "expense";
     return c.flow_type === "internal";
   });
   const selectedCategoryId =
@@ -70,16 +127,15 @@ export function CashflowTab() {
   const createMutation = useMutation({
     mutationFn: () =>
       financeService.createTransaction({
-        type: txType,
+        type: resolved.type,
         account_id: selectedAccountId,
-        to_account_id: txType === "transfer" ? selectedToAccountId : null,
+        to_account_id:
+          resolved.type === "transfer" ? selectedToAccountId : null,
         category_id: selectedCategory?.id ?? null,
         category: selectedCategory?.name ?? "Giao dịch tài chính",
         amount: Number(amount),
-        related_person:
-          txType === "advance" || txType === "reimbursement"
-            ? relatedPerson
-            : null,
+        related_person: resolved.needsPerson ? relatedPerson : null,
+        reference_type: resolved.reference_type,
         tx_date: txDate,
         note,
       }),
@@ -91,7 +147,10 @@ export function CashflowTab() {
       queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
       setFeedback({
         type: "success",
-        message: `Đã ghi nhận phiếu ${created.tx_code} (${formatVND(created.amount)}) và cập nhật số dư tài khoản + AuditLog.`,
+        message:
+          formMode === "staff_paid_for_shop"
+            ? `Đã ghi nhận phiếu ${created.tx_code} (${formatVND(created.amount)}) — Shop đang thiếu ${created.related_person}. Quỹ shop chưa bị trừ.`
+            : `Đã ghi nhận phiếu ${created.tx_code} (${formatVND(created.amount)}) và cập nhật số dư tài khoản.`,
       });
       setAmount("");
       setNote("");
@@ -119,8 +178,86 @@ export function CashflowTab() {
     .filter((t) => t.type === "transfer" && t.is_confirmed === 1)
     .reduce((s, t) => s + t.amount, 0);
 
+  const shopOwesList = (debtOverview?.staffSummaries ?? []).filter(
+    (s) => s.shop_owes_staff > 0
+  );
+  const staffOwesList = (debtOverview?.staffSummaries ?? []).filter(
+    (s) => s.staff_owes_shop > 0
+  );
+  const debtCustomers = debtOverview?.debtCustomers ?? [];
+
   return (
     <div className="space-y-6">
+      {/* Tóm tắt nhanh: Ai đang thiếu tiền */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <Card className="border-red-200/80 bg-red-50/30">
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center gap-1.5 text-sm font-medium text-red-700">
+              <UserCheck className="h-4 w-4" />
+              Shop đang thiếu nhân viên
+            </CardDescription>
+            <div className="text-2xl font-bold text-[#DC2626] tabular-nums">
+              {formatVND(debtOverview?.totalShopOwesStaff ?? 0)}
+            </div>
+          </CardHeader>
+          <CardContent className="text-xs text-slate-600">
+            {shopOwesList.length === 0
+              ? "Không có khoản chi hộ nào chưa trả"
+              : shopOwesList
+                  .slice(0, 3)
+                  .map(
+                    (s) => `${s.related_person}: ${formatVND(s.shop_owes_staff)}`
+                  )
+                  .join(" • ")}
+          </CardContent>
+        </Card>
+
+        <Card className="border-amber-200/80 bg-amber-50/30">
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center gap-1.5 text-sm font-medium text-amber-800">
+              <Wallet className="h-4 w-4" />
+              Nhân viên đang giữ tiền shop
+            </CardDescription>
+            <div className="text-2xl font-bold text-[#B45309] tabular-nums">
+              {formatVND(debtOverview?.totalStaffOwesShop ?? 0)}
+            </div>
+          </CardHeader>
+          <CardContent className="text-xs text-slate-600">
+            {staffOwesList.length === 0
+              ? "Không có nhân viên nào đang giữ tiền ứng"
+              : staffOwesList
+                  .slice(0, 3)
+                  .map(
+                    (s) => `${s.related_person}: ${formatVND(s.staff_owes_shop)}`
+                  )
+                  .join(" • ")}
+          </CardContent>
+        </Card>
+
+        <Card className="border-emerald-200/80 bg-emerald-50/30">
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center gap-1.5 text-sm font-medium text-emerald-800">
+              <Users className="h-4 w-4" />
+              Khách hàng còn nợ tiền gạo
+            </CardDescription>
+            <div className="text-2xl font-bold text-[#15803D] tabular-nums">
+              {formatVND(debtOverview?.totalCustomersOweShop ?? 0)}
+            </div>
+          </CardHeader>
+          <CardContent className="text-xs text-slate-600">
+            {debtCustomers.length === 0
+              ? "Tất cả khách hàng đã thanh toán đủ"
+              : debtCustomers
+                  .slice(0, 3)
+                  .map(
+                    (c) => `${c.name}: ${formatVND(c.receivable_balance)}`
+                  )
+                  .join(" • ")}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Tổng thu / chi / chuyển nội bộ */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <Card>
           <CardHeader className="pb-2">
@@ -157,7 +294,7 @@ export function CashflowTab() {
             </div>
           </CardHeader>
           <CardContent className="text-xs text-slate-500">
-            Luân chuyển giữa quỹ tiền mặt &amp; ngân hàng (trung lập thu/chi)
+            Luân chuyển giữa quỹ tiền mặt &amp; ngân hàng
           </CardContent>
         </Card>
       </div>
@@ -167,10 +304,10 @@ export function CashflowTab() {
         <CardHeader className="border-b border-[#E2E8F0] pb-4">
           <CardTitle className="flex items-center gap-2">
             <Plus className="h-4 w-4 text-[#15803D]" />
-            Tạo phiếu Thu / Chi / Chuyển nội bộ / Ứng &amp; Hoàn ứng
+            Tạo phiếu Thu / Chi / Chi hộ / Ứng &amp; Hoàn ứng
           </CardTitle>
           <CardDescription>
-            Mọi giao dịch đã xác nhận không thể xóa — nếu cần sửa sau này hãy dùng &quot;Bút toán điều chỉnh&quot; ở tab Lịch sử.
+            Cho phép ghi chi bình thường kể cả khi số dư quỹ đang 0 đ (tài khoản sẽ hiển thị số âm để theo dõi phần thâm hụt).
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-5">
@@ -181,21 +318,37 @@ export function CashflowTab() {
                   Loại giao dịch *
                 </label>
                 <select
-                  value={txType}
-                  onChange={(e) => setTxType(e.target.value as FinancialTxType)}
+                  value={formMode}
+                  onChange={(e) =>
+                    setFormMode(e.target.value as CashflowFormMode)
+                  }
                   className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900"
                 >
-                  <option value="income">Thực thu (`income`)</option>
-                  <option value="expense">Thực chi (`expense`)</option>
-                  <option value="transfer">Chuyển tiền nội bộ (`transfer`)</option>
-                  <option value="advance">Nhân viên ứng trước (`advance`)</option>
-                  <option value="reimbursement">Hoàn ứng về quỹ (`reimbursement`)</option>
+                  <option value="expense">Thực chi (Chi phí vận hành)</option>
+                  <option value="income">Thực thu (Thu tiền vào quỹ)</option>
+                  <option value="staff_paid_for_shop">
+                    Nhân viên chi hộ (Shop nợ nhân viên)
+                  </option>
+                  <option value="shop_repay_staff">
+                    Shop trả lại tiền chi hộ cho nhân viên
+                  </option>
+                  <option value="shop_advance_staff">
+                    Nhân viên ứng tiền từ quỹ shop
+                  </option>
+                  <option value="staff_return_shop">
+                    Nhân viên nộp hoàn ứng về quỹ
+                  </option>
+                  <option value="transfer">Chuyển tiền nội bộ</option>
                 </select>
               </div>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-700">
-                  {txType === "transfer" ? "Tài khoản nguồn *" : "Tài khoản *"}
+                  {resolved.type === "transfer"
+                    ? "Tài khoản nguồn *"
+                    : formMode === "staff_paid_for_shop"
+                      ? "Quỹ theo dõi (không trừ ngay) *"
+                      : "Tài khoản *"}
                 </label>
                 <select
                   value={selectedAccountId}
@@ -208,9 +361,14 @@ export function CashflowTab() {
                     </option>
                   ))}
                 </select>
+                {formMode === "staff_paid_for_shop" && (
+                  <p className="text-[11px] text-amber-700">
+                    Nhân viên tự bỏ tiền túi — không trừ số dư tài khoản này ngay.
+                  </p>
+                )}
               </div>
 
-              {txType === "transfer" ? (
+              {resolved.type === "transfer" ? (
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-slate-700">
                     Tài khoản đích *
@@ -252,14 +410,11 @@ export function CashflowTab() {
                 <label className="text-xs font-medium text-slate-700">
                   Số tiền (VNĐ) *
                 </label>
-                <Input
-                  type="number"
-                  min="1000"
-                  step="1000"
+                <CurrencyInput
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  placeholder="VD: 150000"
-                  className="tabular-nums font-semibold"
+                  onValueChange={setAmount}
+                  placeholder="VD: 40.000"
+                  className="font-semibold"
                   required
                 />
               </div>
@@ -276,15 +431,15 @@ export function CashflowTab() {
                 />
               </div>
 
-              {(txType === "advance" || txType === "reimbursement") && (
+              {resolved.needsPerson && (
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-slate-700">
-                    Nhân viên (`related_person`) *
+                    Tên nhân viên / Thành viên *
                   </label>
                   <Input
                     value={relatedPerson}
                     onChange={(e) => setRelatedPerson(e.target.value)}
-                    placeholder="VD: Bảo"
+                    placeholder="VD: Minh, Bảo..."
                     required
                   />
                 </div>
@@ -295,7 +450,7 @@ export function CashflowTab() {
               <Input
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="Ghi chú chi tiết chứng từ, người nhận/gửi..."
+                placeholder="Ghi chú chi tiết (VD: Ship nhập gạo đợt 1...)"
                 className="max-w-lg"
               />
               <Button type="submit" disabled={createMutation.isPending}>

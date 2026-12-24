@@ -97,9 +97,6 @@ export const aiDraftCommitService = {
         );
         const srcAcc = accs[0];
         if (!srcAcc) throw new Error("Tài khoản không tồn tại.");
-        if (sourceDelta < 0 && srcAcc.current_balance + sourceDelta < 0) {
-          throw new Error(`Số dư tài khoản "${srcAcc.name}" không đủ để ghi chi.`);
-        }
 
         await db.execute(
           "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
@@ -160,9 +157,6 @@ export const aiDraftCommitService = {
 
       const srcAcc = store.accounts.find((a) => a.id === account_id);
       if (!srcAcc) throw new Error("Tài khoản không tồn tại.");
-      if (sourceDelta < 0 && srcAcc.current_balance + sourceDelta < 0) {
-        throw new Error(`Số dư tài khoản "${srcAcc.name}" không đủ để ghi chi.`);
-      }
 
       srcAcc.current_balance += sourceDelta;
       srcAcc.updated_at = now;

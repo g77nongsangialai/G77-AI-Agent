@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatVND } from "@/lib/format";
 import { financeService } from "@/services/local/financeService";
@@ -351,18 +352,15 @@ export function AccountsCategoriesTab() {
                 <label className="text-sm font-medium text-slate-700">
                   Số dư đầu kỳ (VNĐ)
                 </label>
-                <Input
-                  type="number"
-                  min="0"
-                  step="1000"
+                <CurrencyInput
                   value={editingAccount.opening_balance}
-                  onChange={(e) =>
+                  onValueChange={(raw) =>
                     setEditingAccount({
                       ...editingAccount,
-                      opening_balance: Number(e.target.value),
+                      opening_balance: raw ? Number(raw) : 0,
                     })
                   }
-                  className="tabular-nums font-semibold"
+                  className="font-semibold"
                 />
               </div>
             </div>
@@ -458,13 +456,10 @@ export function AccountsCategoriesTab() {
                 onChange={(e) => setAccNumber(e.target.value)}
                 placeholder="Số tài khoản (tùy chọn)"
               />
-              <Input
-                type="number"
-                min="0"
+              <CurrencyInput
                 value={openingBalance}
-                onChange={(e) => setOpeningBalance(e.target.value)}
+                onValueChange={setOpeningBalance}
                 placeholder="Số dư đầu kỳ (VNĐ)"
-                className="tabular-nums"
               />
             </div>
             <div className="flex justify-end">
@@ -482,7 +477,7 @@ export function AccountsCategoriesTab() {
         <CardHeader className="border-b border-[#E2E8F0] pb-3.5">
           <CardTitle className="flex items-center gap-2">
             <Tags className="h-4 w-4 text-[#B45309]" />
-            Danh mục Thu / Chi / Nội bộ (`transaction_categories`)
+            Danh mục Thu / Chi / Nội bộ
           </CardTitle>
         </CardHeader>
         <CardContent className="pt-4 space-y-4">

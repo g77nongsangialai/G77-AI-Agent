@@ -296,9 +296,6 @@ export const inboxService = {
         );
         const acc = accs[0];
         if (!acc) throw new Error("Tài khoản đã chọn không tồn tại.");
-        if (balanceDelta < 0 && acc.current_balance + balanceDelta < 0) {
-          throw new Error(`Số dư tài khoản "${acc.name}" không đủ để chi.`);
-        }
 
         await db.execute(
           "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
@@ -347,9 +344,6 @@ export const inboxService = {
       } else {
         const acc = store.accounts.find((a) => a.id === input.account_id);
         if (!acc) throw new Error("Tài khoản đã chọn không tồn tại.");
-        if (balanceDelta < 0 && acc.current_balance + balanceDelta < 0) {
-          throw new Error(`Số dư tài khoản "${acc.name}" không đủ để chi.`);
-        }
 
         acc.current_balance += balanceDelta;
         acc.updated_at = now;
