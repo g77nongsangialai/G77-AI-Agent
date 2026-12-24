@@ -3,9 +3,14 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
   CheckCircle2,
+  Copy,
+  Maximize2,
+  QrCode,
   Send,
   Sprout,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +31,9 @@ const ENTRY_TYPES: Array<{
 ];
 
 const QUICK_AMOUNTS = [30_000, 39_000, 60_000, 79_000, 120_000, 150_000, 200_000];
+const BANK_QR_IMAGE = "/qr/OCB_G77.jpg";
+const BANK_ACCOUNT_NUMBER = "0218100000249005";
+const BANK_ACCOUNT_HOLDER = "Chau Thai Nhat Minh";
 
 function formatAmountInput(raw: string): string {
   const digits = raw.replace(/\D/g, "");
@@ -56,6 +64,18 @@ export function MobileQuickEntryPage({
     type: "success" | "error";
     message: string;
   } | null>(null);
+  const [qrExpanded, setQrExpanded] = useState(false);
+  const [copiedAccount, setCopiedAccount] = useState(false);
+
+  const handleCopyAccount = async () => {
+    try {
+      await navigator.clipboard.writeText(BANK_ACCOUNT_NUMBER);
+      setCopiedAccount(true);
+      window.setTimeout(() => setCopiedAccount(false), 2000);
+    } catch {
+      // Bỏ qua nếu trình duyệt chặn clipboard
+    }
+  };
 
   const submitMutation = useMutation({
     mutationFn: () =>
@@ -295,10 +315,128 @@ export function MobileQuickEntryPage({
           </Button>
         </form>
 
+        {/* Thẻ Mã QR Ngân hàng OCB bên dưới form */}
+        <section className="space-y-3 rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-sm">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#15803D]/10 text-[#15803D]">
+                <QrCode className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Mã QR Chuyển khoản (OCB)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Đưa khách quét khi giao hàng hoặc nộp tiền
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setQrExpanded(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#15803D] hover:text-[#15803D]"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              <span>Phóng to</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setQrExpanded(true)}
+            className="block w-full overflow-hidden rounded-xl border border-slate-200 bg-white p-2 transition-transform active:scale-[0.99]"
+            aria-label="Phóng to mã QR ngân hàng OCB"
+          >
+            <img
+              src={BANK_QR_IMAGE}
+              alt="Mã QR ngân hàng OCB - Chau Thai Nhat Minh"
+              className="mx-auto w-full max-w-[280px] rounded-lg object-contain"
+              loading="lazy"
+            />
+          </button>
+
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5">
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-slate-700">
+                {BANK_ACCOUNT_HOLDER} · OCB
+              </div>
+              <div className="text-sm font-bold tracking-wide text-slate-900 tabular-nums">
+                {BANK_ACCOUNT_NUMBER}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyAccount}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#15803D] hover:text-[#15803D]"
+            >
+              {copiedAccount ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                  <span className="text-[#15803D]">Đã chép</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Chép STK</span>
+                </>
+              )}
+            </button>
+          </div>
+        </section>
+
         <p className="text-center text-[11px] text-slate-400">
-          Dữ liệu chỉ vào Hộp thư tạm — an toàn tuyệt đối, không tự sửa sổ gốc SQLite.
+          Dữ liệu chỉ vào Hộp thư tạm — an toàn tuyệt đối, không tự sửa sổ gốc.
         </p>
       </div>
+
+      {/* Modal phóng to mã QR toàn màn hình cho khách dễ quét */}
+      {qrExpanded && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/80 p-4 backdrop-blur-xs"
+          onClick={() => setQrExpanded(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mã QR ngân hàng OCB phóng to"
+        >
+          <div
+            className="relative w-full max-w-sm rounded-2xl bg-white p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <div className="text-sm font-bold text-slate-900">
+                  Mã QR Chuyển khoản OCB
+                </div>
+                <div className="text-xs text-slate-500 tabular-nums">
+                  {BANK_ACCOUNT_HOLDER} · {BANK_ACCOUNT_NUMBER}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQrExpanded(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-600 hover:bg-slate-200"
+                aria-label="Đóng mã QR"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <img
+              src={BANK_QR_IMAGE}
+              alt="Mã QR ngân hàng OCB phóng to"
+              className="w-full rounded-xl border border-slate-100 object-contain"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setQrExpanded(false)}
+              className="mt-3 h-10 w-full rounded-xl text-sm font-semibold"
+            >
+              Đóng để nhập nhanh
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
