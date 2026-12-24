@@ -1,0 +1,304 @@
+import { useState, type FormEvent } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Send,
+  Sprout,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { formatVND } from "@/lib/format";
+import { inboxService } from "@/services/cloud/inboxService";
+import { cn } from "@/lib/utils";
+import type { PendingEntryType } from "@/types/cloud";
+
+const ENTRY_TYPES: Array<{
+  key: PendingEntryType;
+  label: string;
+  desc: string;
+}> = [
+  { key: "expense", label: "Chi phí", desc: "Ship, bao bì, tạp chi" },
+  { key: "income", label: "Thu tiền", desc: "Thu lẻ, thu nợ khách" },
+  { key: "advance", label: "Ứng tiền", desc: "Nhân viên chi hộ" },
+  { key: "order", label: "Đơn mới", desc: "Khách đặt mua gạo" },
+];
+
+const QUICK_AMOUNTS = [30_000, 39_000, 60_000, 79_000, 120_000, 150_000, 200_000];
+
+function formatAmountInput(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return "";
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+}
+
+function parseAmountInput(formatted: string): number {
+  const digits = formatted.replace(/\D/g, "");
+  return digits ? Number(digits) : 0;
+}
+
+interface MobileQuickEntryPageProps {
+  onExitStandalone?: () => void;
+}
+
+export function MobileQuickEntryPage({
+  onExitStandalone,
+}: MobileQuickEntryPageProps) {
+  const queryClient = useQueryClient();
+  const [entryType, setEntryType] = useState<PendingEntryType>("expense");
+  const [amount, setAmount] = useState("");
+  const [title, setTitle] = useState("");
+  const [relatedPerson, setRelatedPerson] = useState("");
+  const [customerName, setCustomerName] = useState("");
+  const [note, setNote] = useState("");
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const submitMutation = useMutation({
+    mutationFn: () =>
+      inboxService.submitQuickEntry({
+        entry_type: entryType,
+        amount: parseAmountInput(amount),
+        title,
+        related_person: entryType === "advance" ? relatedPerson : undefined,
+        customer_name: entryType === "order" ? customerName : undefined,
+        note,
+      }),
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ["cloud-inbox"] });
+      setFeedback({
+        type: "success",
+        message:
+          res.target === "supabase"
+            ? `Đã gửi thành công lên Cloud Inbox (${formatVND(res.entry.payload.amount ?? 0)}). Về nhà mở app Windows để Duyệt & Ghi sổ!`
+            : `Đã gửi vào Hộp thư tạm cục bộ (${formatVND(res.entry.payload.amount ?? 0)}). Quay lại Desktop → Hộp thư từ xa để Duyệt & Ghi sổ.`,
+      });
+      setAmount("");
+      setTitle("");
+      setNote("");
+      setRelatedPerson("");
+      setCustomerName("");
+    },
+    onError: (err: Error) => {
+      setFeedback({ type: "error", message: err.message });
+    },
+  });
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    if (parseAmountInput(amount) < 1000) {
+      setFeedback({
+        type: "error",
+        message: "Vui lòng nhập số tiền hợp lệ (tối thiểu 1.000 đ).",
+      });
+      return;
+    }
+    submitMutation.mutate();
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] px-4 py-6 text-slate-900">
+      <div className="mx-auto max-w-md space-y-5">
+        {/* Header 1 cột gọn nhẹ */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#15803D] text-white shadow-sm">
+              <Sprout className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-slate-900">
+                G77 Nhập Nhanh Từ Xa
+              </h1>
+              <p className="text-xs text-slate-500">
+                Gửi nhanh về sổ gốc ở nhà
+              </p>
+            </div>
+          </div>
+
+          {onExitStandalone && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onExitStandalone}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>Desktop</span>
+            </Button>
+          )}
+        </div>
+
+        {/* Form 1 cột tối ưu ngón tay trên điện thoại */}
+        <form
+          onSubmit={handleSubmit}
+          className="space-y-4 rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-sm"
+        >
+          {/* Chọn loại 2x2 nút bấm to */}
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-slate-700">
+              1. Chọn loại ghi nhận
+            </label>
+            <div className="grid grid-cols-2 gap-2.5">
+              {ENTRY_TYPES.map((item) => {
+                const active = entryType === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setEntryType(item.key)}
+                    className={cn(
+                      "rounded-xl border px-3 py-3 text-left transition-all",
+                      active
+                        ? "border-[#15803D] bg-[#15803D]/10 text-[#15803D] ring-2 ring-[#15803D]/20"
+                        : "border-[#E2E8F0] bg-[#F8FAFC] text-slate-700 hover:bg-slate-100"
+                    )}
+                  >
+                    <div className="text-sm font-bold">{item.label}</div>
+                    <div className="mt-0.5 text-[11px] opacity-75">
+                      {item.desc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Số tiền */}
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-slate-700">
+              2. Số tiền (VNĐ) *
+            </label>
+            <Input
+              type="text"
+              inputMode="numeric"
+              value={amount}
+              onChange={(e) => setAmount(formatAmountInput(e.target.value))}
+              placeholder="VD: 39.000"
+              className="h-12 text-lg font-bold tabular-nums"
+              required
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_AMOUNTS.map((val) => {
+                const isSelected = parseAmountInput(amount) === val;
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setAmount(formatAmountInput(String(val)))}
+                    className={cn(
+                      "rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors",
+                      isSelected
+                        ? "border-[#15803D] bg-[#15803D]/10 text-[#15803D]"
+                        : "border-[#E2E8F0] bg-[#F8FAFC] text-slate-600 hover:border-[#15803D] hover:text-[#15803D]"
+                    )}
+                  >
+                    {val / 1000}k
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Nội dung */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-700">
+              3. Nội dung *
+            </label>
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={
+                entryType === "advance"
+                  ? "VD: Mua bao bì & băng keo đóng hàng"
+                  : entryType === "order"
+                    ? "VD: 2 túi ST25 5kg giao Q2"
+                    : "VD: Cước ship Ahamove giao đơn sỉ"
+              }
+              className="h-11 text-sm"
+              required
+            />
+          </div>
+
+          {/* Trường phụ theo loại */}
+          {entryType === "advance" && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700">
+                Nhân viên ứng trước
+              </label>
+              <Input
+                value={relatedPerson}
+                onChange={(e) => setRelatedPerson(e.target.value)}
+                placeholder="VD: Bảo"
+                className="h-11 text-sm"
+              />
+            </div>
+          )}
+
+          {entryType === "order" && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700">
+                Tên khách hàng
+              </label>
+              <Input
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="VD: Cô Hạnh Thảo Điền"
+                className="h-11 text-sm"
+              />
+            </div>
+          )}
+
+          {/* Ghi chú */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-700">
+              4. Ghi chú (tùy chọn)
+            </label>
+            <Input
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Thêm thông tin chuyển khoản, địa chỉ..."
+              className="h-11 text-sm"
+            />
+          </div>
+
+          {feedback && (
+            <div
+              className={`flex items-start gap-2 rounded-xl border px-3.5 py-3 text-xs font-medium ${
+                feedback.type === "success"
+                  ? "border-emerald-200 bg-emerald-50 text-[#15803D]"
+                  : "border-red-200 bg-red-50 text-[#DC2626]"
+              }`}
+            >
+              {feedback.type === "success" ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              ) : (
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              )}
+              <span>{feedback.message}</span>
+            </div>
+          )}
+
+          {/* Nút bấm to: Gửi về máy ở nhà */}
+          <Button
+            type="submit"
+            disabled={submitMutation.isPending}
+            className="h-12 w-full rounded-xl text-base font-bold"
+          >
+            <Send className="h-4 w-4" />
+            <span>
+              {submitMutation.isPending ? "Đang gửi..." : "Gửi về máy ở nhà"}
+            </span>
+          </Button>
+        </form>
+
+        <p className="text-center text-[11px] text-slate-400">
+          Dữ liệu chỉ vào Hộp thư tạm — an toàn tuyệt đối, không tự sửa sổ gốc SQLite.
+        </p>
+      </div>
+    </div>
+  );
+}

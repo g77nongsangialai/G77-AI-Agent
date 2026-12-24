@@ -1,0 +1,1193 @@
+import {
+  generateUuid,
+  getInMemorySeedStore,
+  getSqliteClient,
+  nowIsoUtc,
+  runInTransaction,
+} from "@/db/client";
+import type {
+  Account,
+  AccountType,
+  AuditLog,
+  CategoryFlowType,
+  FinancialTransaction,
+  FinancialTxType,
+  TransactionCategory,
+} from "@/types/domain";
+import type { UUID } from "@/types/common";
+
+export interface CreateAccountInput {
+  code: string;
+  name: string;
+  account_type: AccountType;
+  bank_name?: string | null;
+  account_number?: string | null;
+  opening_balance: number;
+}
+
+export interface UpdateAccountInput {
+  id: UUID;
+  name: string;
+  account_type?: AccountType;
+  bank_name?: string | null;
+  account_number?: string | null;
+  opening_balance?: number;
+  is_active: number;
+}
+
+export interface CreateCategoryInput {
+  code: string;
+  name: string;
+  flow_type: CategoryFlowType;
+  description?: string | null;
+}
+
+export interface CreateFinanceTxInput {
+  type: FinancialTxType;
+  account_id: UUID;
+  to_account_id?: UUID | null;
+  category_id?: UUID | null;
+  category: string;
+  amount: number;
+  related_person?: string | null;
+  tx_date: string;
+  note?: string | null;
+}
+
+export interface CreateAdjustmentInput {
+  original_tx_id: UUID;
+  /** Số tiền đúng mới sau điều chỉnh (> 0) */
+  corrected_amount: number;
+  reason: string;
+  tx_date: string;
+}
+
+export interface TransactionFilter {
+  fromDate?: string;
+  toDate?: string;
+  type?: FinancialTxType | "all";
+  accountId?: UUID | "all";
+  relatedPerson?: string;
+  search?: string;
+}
+
+export interface StaffAdvanceSummary {
+  related_person: string;
+  total_advanced: number;
+  total_reimbursed: number;
+  outstanding: number;
+  tx_count: number;
+  last_tx_date: string;
+}
+
+export interface AccountReconciliationRow {
+  accountId: UUID;
+  code: string;
+  name: string;
+  openingBalance: number;
+  computedBalance: number;
+  storedBalance: number;
+  diff: number;
+  isMatched: boolean;
+}
+
+function buildTxCode(type: FinancialTxType, isAdjustment = false): string {
+  const map: Record<FinancialTxType, string> = {
+    income: "PT",
+    expense: "PC",
+    transfer: "CK",
+    advance: "TU",
+    reimbursement: "HU",
+  };
+  const now = new Date();
+  const yy = String(now.getFullYear()).slice(-2);
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const rand = String(Math.floor(100 + Math.random() * 900));
+  return `${isAdjustment ? "DC-" : ""}${map[type]}-${yy}${mm}-${rand}`;
+}
+
+/**
+ * Quy ước biến động số dư tài khoản nguồn cho từng loại giao dịch:
+ * - income: +amount
+ * - reimbursement (hoàn ứng về quỹ): +amount
+ * - expense: -amount
+ * - advance (nhân viên tạm ứng từ quỹ): -amount
+ * - transfer: -amount ở account_id và +amount ở to_account_id
+ */
+function getSourceAccountDelta(
+  type: FinancialTxType,
+  amount: number
+): number {
+  if (type === "income" || type === "reimbursement") return amount;
+  return -amount;
+}
+
+export const financeService = {
+  async listAccounts(): Promise<Account[]> {
+    const db = await getSqliteClient();
+    if (!db) {
+      return [...getInMemorySeedStore().accounts].sort((a, b) =>
+        a.code.localeCompare(b.code)
+      );
+    }
+    return db.select<Account[]>("SELECT * FROM accounts ORDER BY code ASC");
+  },
+
+  async createAccount(input: CreateAccountInput): Promise<Account> {
+    const code = input.code.trim().toUpperCase();
+    const name = input.name.trim();
+    const openingBalance = Math.round(Number(input.opening_balance));
+
+    if (!code || !name) {
+      throw new Error("Vui lòng nhập mã và tên tài khoản.");
+    }
+    if (!Number.isFinite(openingBalance) || openingBalance < 0) {
+      throw new Error("Số dư đầu kỳ không hợp lệ.");
+    }
+
+    const now = nowIsoUtc();
+    const acc: Account = {
+      id: generateUuid(),
+      code,
+      name,
+      account_type: input.account_type,
+      bank_name: input.bank_name?.trim() || null,
+      account_number: input.account_number?.trim() || null,
+      opening_balance: openingBalance,
+      current_balance: openingBalance,
+      is_active: 1,
+      created_at: now,
+      updated_at: now,
+      created_by: "admin",
+      sync_status: "local",
+    };
+
+    return runInTransaction(async (db, store) => {
+      if (db) {
+        await db.execute(
+          `INSERT INTO accounts
+            (id, code, name, account_type, bank_name, account_number, opening_balance, current_balance, is_active, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, 'admin', 'local')`,
+          [
+            acc.id,
+            acc.code,
+            acc.name,
+            acc.account_type,
+            acc.bank_name,
+            acc.account_number,
+            acc.opening_balance,
+            acc.current_balance,
+            now,
+            now,
+          ]
+        );
+      } else {
+        if (store.accounts.some((a) => a.code === acc.code)) {
+          throw new Error(`Mã tài khoản "${acc.code}" đã tồn tại.`);
+        }
+        store.accounts.push(acc);
+      }
+      return acc;
+    });
+  },
+
+  async updateAccount(input: UpdateAccountInput): Promise<Account> {
+    const name = input.name.trim();
+    if (!name) throw new Error("Tên tài khoản không được để trống.");
+    const openingBalance =
+      input.opening_balance !== undefined
+        ? Math.round(Number(input.opening_balance))
+        : undefined;
+    if (
+      openingBalance !== undefined &&
+      (!Number.isFinite(openingBalance) || openingBalance < 0)
+    ) {
+      throw new Error("Số dư đầu kỳ không được âm.");
+    }
+    const now = nowIsoUtc();
+
+    return runInTransaction(async (db, store) => {
+      if (db) {
+        const existing = (
+          await db.select<Account[]>("SELECT * FROM accounts WHERE id = $1", [
+            input.id,
+          ])
+        )[0];
+        if (!existing) throw new Error("Không tìm thấy tài khoản.");
+
+        const nextType = input.account_type ?? existing.account_type;
+        const nextOpening = openingBalance ?? existing.opening_balance;
+
+        await db.execute(
+          `UPDATE accounts
+           SET name = $1, account_type = $2, bank_name = $3, account_number = $4, opening_balance = $5, is_active = $6, updated_at = $7
+           WHERE id = $8`,
+          [
+            name,
+            nextType,
+            input.bank_name?.trim() || null,
+            input.account_number?.trim() || null,
+            nextOpening,
+            input.is_active,
+            now,
+            input.id,
+          ]
+        );
+        await recalculateAllAccountBalancesSqlite(db, now);
+
+        const updated = (
+          await db.select<Account[]>("SELECT * FROM accounts WHERE id = $1", [
+            input.id,
+          ])
+        )[0];
+
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'account', $2, 'adjust', $3, $4, $5, $6, $7, 'admin', 'local')`,
+          [
+            generateUuid(),
+            input.id,
+            `Cập nhật tài khoản ${existing.code} — ${name}`,
+            JSON.stringify(existing),
+            JSON.stringify(updated),
+            now,
+            now,
+          ]
+        );
+        return updated;
+      }
+
+      const acc = store.accounts.find((a) => a.id === input.id);
+      if (!acc) throw new Error("Không tìm thấy tài khoản.");
+      const before = { ...acc };
+      acc.name = name;
+      if (input.account_type) acc.account_type = input.account_type;
+      acc.bank_name = input.bank_name?.trim() || null;
+      acc.account_number = input.account_number?.trim() || null;
+      if (openingBalance !== undefined) acc.opening_balance = openingBalance;
+      acc.is_active = input.is_active;
+      acc.updated_at = now;
+
+      recalculateAllAccountBalancesMemory(store, now);
+
+      store.auditLogs.unshift({
+        id: generateUuid(),
+        entity_type: "account",
+        entity_id: input.id,
+        action: "adjust",
+        reason: `Cập nhật tài khoản ${before.code} — ${name}`,
+        before_snapshot: JSON.stringify(before),
+        after_snapshot: JSON.stringify(acc),
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      });
+      return { ...acc };
+    });
+  },
+
+  async deleteAccount(id: UUID): Promise<void> {
+    const now = nowIsoUtc();
+    await runInTransaction(async (db, store) => {
+      if (db) {
+        const used = await db.select<Array<{ total: number }>>(
+          "SELECT COUNT(*) as total FROM financial_transactions WHERE account_id = $1 OR to_account_id = $1",
+          [id]
+        );
+        if ((used[0]?.total ?? 0) > 0) {
+          throw new Error(
+            "Không thể xóa tài khoản đã phát sinh giao dịch thu chi. Hãy xóa hoặc chuyển các giao dịch liên quan trước."
+          );
+        }
+        const existing = (
+          await db.select<Account[]>("SELECT * FROM accounts WHERE id = $1", [id])
+        )[0];
+        if (!existing) throw new Error("Không tìm thấy tài khoản.");
+        await db.execute("DELETE FROM accounts WHERE id = $1", [id]);
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'account', $2, 'adjust', $3, $4, NULL, $5, $6, 'admin', 'local')`,
+          [
+            generateUuid(),
+            id,
+            `Xóa tài khoản ${existing.code} — ${existing.name}`,
+            JSON.stringify(existing),
+            now,
+            now,
+          ]
+        );
+        return;
+      }
+
+      if (
+        store.financialTransactions.some(
+          (tx) => tx.account_id === id || tx.to_account_id === id
+        )
+      ) {
+        throw new Error(
+          "Không thể xóa tài khoản đã phát sinh giao dịch thu chi. Hãy xóa hoặc chuyển các giao dịch liên quan trước."
+        );
+      }
+      const idx = store.accounts.findIndex((a) => a.id === id);
+      if (idx === -1) throw new Error("Không tìm thấy tài khoản.");
+      const existing = store.accounts[idx];
+      store.accounts.splice(idx, 1);
+      store.auditLogs.unshift({
+        id: generateUuid(),
+        entity_type: "account",
+        entity_id: id,
+        action: "adjust",
+        reason: `Xóa tài khoản ${existing.code} — ${existing.name}`,
+        before_snapshot: JSON.stringify(existing),
+        after_snapshot: null,
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      });
+    });
+  },
+
+  async listCategories(): Promise<TransactionCategory[]> {
+    const db = await getSqliteClient();
+    if (!db) {
+      return [...getInMemorySeedStore().transactionCategories].sort((a, b) =>
+        a.flow_type.localeCompare(b.flow_type)
+      );
+    }
+    return db.select<TransactionCategory[]>(
+      "SELECT * FROM transaction_categories ORDER BY flow_type ASC, code ASC"
+    );
+  },
+
+  async createCategory(input: CreateCategoryInput): Promise<TransactionCategory> {
+    const code = input.code.trim().toUpperCase();
+    const name = input.name.trim();
+    if (!code || !name) {
+      throw new Error("Vui lòng nhập mã và tên danh mục.");
+    }
+
+    const now = nowIsoUtc();
+    const cat: TransactionCategory = {
+      id: generateUuid(),
+      code,
+      name,
+      flow_type: input.flow_type,
+      description: input.description?.trim() || null,
+      is_active: 1,
+      created_at: now,
+      updated_at: now,
+      created_by: "admin",
+      sync_status: "local",
+    };
+
+    return runInTransaction(async (db, store) => {
+      if (db) {
+        await db.execute(
+          `INSERT INTO transaction_categories
+            (id, code, name, flow_type, description, is_active, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, $2, $3, $4, $5, 1, $6, $7, 'admin', 'local')`,
+          [cat.id, cat.code, cat.name, cat.flow_type, cat.description, now, now]
+        );
+      } else {
+        if (store.transactionCategories.some((c) => c.code === cat.code)) {
+          throw new Error(`Mã danh mục "${cat.code}" đã tồn tại.`);
+        }
+        store.transactionCategories.push(cat);
+      }
+      return cat;
+    });
+  },
+
+  async listTransactions(
+    filter: TransactionFilter = {}
+  ): Promise<FinancialTransaction[]> {
+    const db = await getSqliteClient();
+    const all = db
+      ? await db.select<FinancialTransaction[]>(
+          "SELECT * FROM financial_transactions ORDER BY tx_date DESC, created_at DESC"
+        )
+      : [...getInMemorySeedStore().financialTransactions].sort((a, b) =>
+          b.tx_date.localeCompare(a.tx_date) ||
+          b.created_at.localeCompare(a.created_at)
+        );
+
+    const search = filter.search?.trim().toLowerCase() ?? "";
+    const person = filter.relatedPerson?.trim().toLowerCase() ?? "";
+
+    return all.filter((tx) => {
+      if (filter.fromDate && tx.tx_date < filter.fromDate) return false;
+      if (filter.toDate && tx.tx_date > filter.toDate) return false;
+      if (filter.type && filter.type !== "all" && tx.type !== filter.type) {
+        return false;
+      }
+      if (
+        filter.accountId &&
+        filter.accountId !== "all" &&
+        tx.account_id !== filter.accountId &&
+        tx.to_account_id !== filter.accountId
+      ) {
+        return false;
+      }
+      if (person && !(tx.related_person ?? "").toLowerCase().includes(person)) {
+        return false;
+      }
+      if (search) {
+        const hay = `${tx.tx_code} ${tx.category} ${tx.note ?? ""} ${tx.related_person ?? ""}`.toLowerCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+  },
+
+  async createTransaction(
+    input: CreateFinanceTxInput
+  ): Promise<FinancialTransaction> {
+    const amount = Math.round(Number(input.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Số tiền giao dịch phải lớn hơn 0 VNĐ.");
+    }
+    if (!input.account_id) {
+      throw new Error("Vui lòng chọn tài khoản tiền mặt / ngân hàng.");
+    }
+    if (input.type === "transfer") {
+      if (!input.to_account_id || input.to_account_id === input.account_id) {
+        throw new Error(
+          "Chuyển tiền nội bộ yêu cầu chọn tài khoản đích khác tài khoản nguồn."
+        );
+      }
+    }
+    if (
+      (input.type === "advance" || input.type === "reimbursement") &&
+      !input.related_person?.trim()
+    ) {
+      throw new Error(
+        "Giao dịch Ứng trước / Hoàn ứng bắt buộc ghi rõ tên nhân viên (related_person)."
+      );
+    }
+
+    const now = nowIsoUtc();
+    const tx: FinancialTransaction = {
+      id: generateUuid(),
+      tx_code: buildTxCode(input.type),
+      type: input.type,
+      account_id: input.account_id,
+      to_account_id: input.type === "transfer" ? (input.to_account_id ?? null) : null,
+      category_id: input.category_id ?? null,
+      category: input.category.trim() || "Giao dịch tài chính",
+      amount,
+      related_person: input.related_person?.trim() || null,
+      reference_type: null,
+      reference_id: null,
+      tx_date: input.tx_date,
+      is_confirmed: 1,
+      adjustment_of_id: null,
+      note: input.note?.trim() || null,
+      created_at: now,
+      updated_at: now,
+      created_by: "admin",
+      sync_status: "local",
+    };
+
+    const srcDelta = getSourceAccountDelta(tx.type, tx.amount);
+
+    return runInTransaction(async (db, store) => {
+      if (db) {
+        const srcRows = await db.select<Account[]>(
+          "SELECT * FROM accounts WHERE id = $1",
+          [tx.account_id]
+        );
+        const srcAcc = srcRows[0];
+        if (!srcAcc) throw new Error("Tài khoản nguồn không tồn tại.");
+        if (srcDelta < 0 && srcAcc.current_balance + srcDelta < 0) {
+          throw new Error(
+            `Số dư tài khoản "${srcAcc.name}" không đủ (còn ${srcAcc.current_balance.toLocaleString("vi-VN")}đ).`
+          );
+        }
+
+        await db.execute(
+          "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+          [srcDelta, now, srcAcc.id]
+        );
+
+        if (tx.type === "transfer" && tx.to_account_id) {
+          const destRows = await db.select<Account[]>(
+            "SELECT * FROM accounts WHERE id = $1",
+            [tx.to_account_id]
+          );
+          if (!destRows[0]) throw new Error("Tài khoản đích không tồn tại.");
+          await db.execute(
+            "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+            [tx.amount, now, tx.to_account_id]
+          );
+        }
+
+        await db.execute(
+          `INSERT INTO financial_transactions
+            (id, tx_code, type, account_id, to_account_id, category_id, category, amount, related_person, reference_type, reference_id, tx_date, is_confirmed, adjustment_of_id, note, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, NULL, $10, 1, NULL, $11, $12, $13, 'admin', 'local')`,
+          [
+            tx.id,
+            tx.tx_code,
+            tx.type,
+            tx.account_id,
+            tx.to_account_id,
+            tx.category_id,
+            tx.category,
+            tx.amount,
+            tx.related_person,
+            tx.tx_date,
+            tx.note,
+            now,
+            now,
+          ]
+        );
+
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'financial_transaction', $2, 'create', $3, NULL, $4, $5, $6, 'admin', 'local')`,
+          [
+            generateUuid(),
+            tx.id,
+            `Ghi nhận giao dịch ${tx.tx_code} (${tx.type}) — ${tx.amount}đ`,
+            JSON.stringify(tx),
+            now,
+            now,
+          ]
+        );
+
+        return tx;
+      }
+
+      const srcAcc = store.accounts.find((a) => a.id === tx.account_id);
+      if (!srcAcc) throw new Error("Tài khoản nguồn không tồn tại.");
+      if (srcDelta < 0 && srcAcc.current_balance + srcDelta < 0) {
+        throw new Error(
+          `Số dư tài khoản "${srcAcc.name}" không đủ (còn ${srcAcc.current_balance.toLocaleString("vi-VN")}đ).`
+        );
+      }
+
+      if (tx.type === "transfer" && tx.to_account_id) {
+        const destAcc = store.accounts.find((a) => a.id === tx.to_account_id);
+        if (!destAcc) throw new Error("Tài khoản đích không tồn tại.");
+        destAcc.current_balance += tx.amount;
+        destAcc.updated_at = now;
+      }
+
+      srcAcc.current_balance += srcDelta;
+      srcAcc.updated_at = now;
+      store.financialTransactions.unshift(tx);
+
+      store.auditLogs.unshift({
+        id: generateUuid(),
+        entity_type: "financial_transaction",
+        entity_id: tx.id,
+        action: "create",
+        reason: `Ghi nhận giao dịch ${tx.tx_code} (${tx.type}) — ${tx.amount}đ`,
+        before_snapshot: null,
+        after_snapshot: JSON.stringify(tx),
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      });
+
+      return tx;
+    });
+  },
+
+  /**
+   * Nguyên tắc bất di bất dịch của G77:
+   * KHÔNG XÓA giao dịch đã xác nhận — chỉ tạo bút toán điều chỉnh (adjustment_of_id)
+   * bù trừ phần chênh lệch và tự động ghi vào AuditLog.
+   */
+  async createAdjustmentEntry(
+    input: CreateAdjustmentInput
+  ): Promise<FinancialTransaction> {
+    const corrected = Math.round(Number(input.corrected_amount));
+    const reason = input.reason.trim();
+
+    if (!Number.isFinite(corrected) || corrected <= 0) {
+      throw new Error("Số tiền đúng sau điều chỉnh phải lớn hơn 0.");
+    }
+    if (!reason) {
+      throw new Error("Bắt buộc nhập lý do tạo bút toán điều chỉnh.");
+    }
+
+    const now = nowIsoUtc();
+
+    return runInTransaction(async (db, store) => {
+      const original = db
+        ? (
+            await db.select<FinancialTransaction[]>(
+              "SELECT * FROM financial_transactions WHERE id = $1",
+              [input.original_tx_id]
+            )
+          )[0]
+        : store.financialTransactions.find((t) => t.id === input.original_tx_id);
+
+      if (!original) throw new Error("Không tìm thấy giao dịch gốc cần điều chỉnh.");
+
+      const diff = corrected - original.amount;
+      if (diff === 0) {
+        throw new Error("Số tiền điều chỉnh trùng với số tiền gốc.");
+      }
+
+      // Nếu diff > 0: tạo bút toán cùng chiều với original.type
+      // Nếu diff < 0: tạo bút toán đảo chiều để bù trừ đúng phần dư mà vẫn giữ amount > 0 (đúng CHECK amount > 0 trong SQLite)
+      const absDiff = Math.abs(diff);
+      let adjType: FinancialTxType = original.type;
+      let adjAccountId = original.account_id;
+      let adjToAccountId = original.to_account_id;
+
+      if (diff < 0) {
+        if (original.type === "income") adjType = "expense";
+        else if (original.type === "expense") adjType = "income";
+        else if (original.type === "advance") adjType = "reimbursement";
+        else if (original.type === "reimbursement") adjType = "advance";
+        else if (original.type === "transfer" && original.to_account_id) {
+          adjAccountId = original.to_account_id;
+          adjToAccountId = original.account_id;
+        }
+      }
+
+      const adjTx: FinancialTransaction = {
+        id: generateUuid(),
+        tx_code: buildTxCode(adjType, true),
+        type: adjType,
+        account_id: adjAccountId,
+        to_account_id: adjToAccountId,
+        category_id: original.category_id,
+        category: `Điều chỉnh ${original.tx_code} (${original.category})`,
+        amount: absDiff,
+        related_person: original.related_person,
+        reference_type: "adjustment",
+        reference_id: original.id,
+        tx_date: input.tx_date,
+        is_confirmed: 1,
+        adjustment_of_id: original.id,
+        note: `Điều chỉnh ${original.tx_code} từ ${original.amount.toLocaleString("vi-VN")}đ → ${corrected.toLocaleString("vi-VN")}đ. Lý do: ${reason}`,
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      };
+
+      const srcDelta = getSourceAccountDelta(adjTx.type, adjTx.amount);
+
+      if (db) {
+        const srcAcc = (
+          await db.select<Account[]>("SELECT * FROM accounts WHERE id = $1", [
+            adjTx.account_id,
+          ])
+        )[0];
+        if (!srcAcc) throw new Error("Tài khoản điều chỉnh không tồn tại.");
+        if (srcDelta < 0 && srcAcc.current_balance + srcDelta < 0) {
+          throw new Error(`Số dư tài khoản "${srcAcc.name}" không đủ để điều chỉnh giảm.`);
+        }
+
+        await db.execute(
+          "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+          [srcDelta, now, adjTx.account_id]
+        );
+        if (adjTx.type === "transfer" && adjTx.to_account_id) {
+          await db.execute(
+            "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+            [adjTx.amount, now, adjTx.to_account_id]
+          );
+        }
+
+        await db.execute(
+          `INSERT INTO financial_transactions
+            (id, tx_code, type, account_id, to_account_id, category_id, category, amount, related_person, reference_type, reference_id, tx_date, is_confirmed, adjustment_of_id, note, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'adjustment', $10, $11, 1, $12, $13, $14, $15, 'admin', 'local')`,
+          [
+            adjTx.id,
+            adjTx.tx_code,
+            adjTx.type,
+            adjTx.account_id,
+            adjTx.to_account_id,
+            adjTx.category_id,
+            adjTx.category,
+            adjTx.amount,
+            adjTx.related_person,
+            adjTx.reference_id,
+            adjTx.tx_date,
+            adjTx.adjustment_of_id,
+            adjTx.note,
+            now,
+            now,
+          ]
+        );
+
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'financial_transaction', $2, 'adjust', $3, $4, $5, $6, $7, 'admin', 'local')`,
+          [
+            generateUuid(),
+            original.id,
+            reason,
+            JSON.stringify({ tx_code: original.tx_code, amount: original.amount }),
+            JSON.stringify({
+              adjustment_tx_code: adjTx.tx_code,
+              corrected_amount: corrected,
+              delta: diff,
+            }),
+            now,
+            now,
+          ]
+        );
+
+        return adjTx;
+      }
+
+      const srcAcc = store.accounts.find((a) => a.id === adjTx.account_id);
+      if (!srcAcc) throw new Error("Tài khoản điều chỉnh không tồn tại.");
+      if (srcDelta < 0 && srcAcc.current_balance + srcDelta < 0) {
+        throw new Error(`Số dư tài khoản "${srcAcc.name}" không đủ để điều chỉnh giảm.`);
+      }
+
+      srcAcc.current_balance += srcDelta;
+      srcAcc.updated_at = now;
+
+      if (adjTx.type === "transfer" && adjTx.to_account_id) {
+        const destAcc = store.accounts.find((a) => a.id === adjTx.to_account_id);
+        if (destAcc) {
+          destAcc.current_balance += adjTx.amount;
+          destAcc.updated_at = now;
+        }
+      }
+
+      store.financialTransactions.unshift(adjTx);
+      store.auditLogs.unshift({
+        id: generateUuid(),
+        entity_type: "financial_transaction",
+        entity_id: original.id,
+        action: "adjust",
+        reason,
+        before_snapshot: JSON.stringify({
+          tx_code: original.tx_code,
+          amount: original.amount,
+        }),
+        after_snapshot: JSON.stringify({
+          adjustment_tx_code: adjTx.tx_code,
+          corrected_amount: corrected,
+          delta: diff,
+        }),
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      });
+
+      return adjTx;
+    });
+  },
+
+  async getStaffAdvanceSummaries(): Promise<StaffAdvanceSummary[]> {
+    const txs = await this.listTransactions();
+    const map = new Map<string, StaffAdvanceSummary>();
+
+    for (const tx of txs) {
+      if (tx.type !== "advance" && tx.type !== "reimbursement") continue;
+      const person = (tx.related_person || "Chưa rõ tên").trim();
+      const existing = map.get(person) ?? {
+        related_person: person,
+        total_advanced: 0,
+        total_reimbursed: 0,
+        outstanding: 0,
+        tx_count: 0,
+        last_tx_date: tx.tx_date,
+      };
+
+      if (tx.type === "advance") existing.total_advanced += tx.amount;
+      if (tx.type === "reimbursement") existing.total_reimbursed += tx.amount;
+      existing.outstanding = existing.total_advanced - existing.total_reimbursed;
+      existing.tx_count += 1;
+      if (tx.tx_date > existing.last_tx_date) existing.last_tx_date = tx.tx_date;
+
+      map.set(person, existing);
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.outstanding - a.outstanding);
+  },
+
+  async listAuditLogs(): Promise<AuditLog[]> {
+    const db = await getSqliteClient();
+    if (!db) {
+      return [...getInMemorySeedStore().auditLogs].sort((a, b) =>
+        b.created_at.localeCompare(a.created_at)
+      );
+    }
+    return db.select<AuditLog[]>(
+      "SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100"
+    );
+  },
+
+  /**
+   * Đối chiếu số dư từng tài khoản với tổng tất cả giao dịch nguồn.
+   * Tiêu chí nghiệm thu: diff === 0 cho mọi tài khoản.
+   */
+  async reconcileAccountBalances(): Promise<AccountReconciliationRow[]> {
+    const [accounts, txs] = await Promise.all([
+      this.listAccounts(),
+      this.listTransactions(),
+    ]);
+
+    return accounts.map((acc) => {
+      let computed = acc.opening_balance;
+      for (const tx of txs) {
+        if (tx.is_confirmed !== 1) continue;
+        if (tx.account_id === acc.id) {
+          computed += getSourceAccountDelta(tx.type, tx.amount);
+        }
+        if (tx.type === "transfer" && tx.to_account_id === acc.id) {
+          computed += tx.amount;
+        }
+      }
+      const diff = acc.current_balance - computed;
+      return {
+        accountId: acc.id,
+        code: acc.code,
+        name: acc.name,
+        openingBalance: acc.opening_balance,
+        computedBalance: computed,
+        storedBalance: acc.current_balance,
+        diff,
+        isMatched: diff === 0,
+      };
+    });
+  },
+
+  /**
+   * Sửa trực tiếp giao dịch thu chi (Admin Full CRUD):
+   * Tự động tính lại chính xác số dư toàn bộ tài khoản liên quan & ghi AuditLog.
+   */
+  async updateTransaction(
+    id: UUID,
+    patch: {
+      type: FinancialTxType;
+      account_id: UUID;
+      to_account_id?: UUID | null;
+      category: string;
+      amount: number;
+      related_person?: string | null;
+      tx_date: string;
+      note?: string | null;
+    }
+  ): Promise<FinancialTransaction> {
+    const amount = Math.round(Number(patch.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Số tiền giao dịch phải lớn hơn 0.");
+    }
+    if (patch.type === "transfer" && (!patch.to_account_id || patch.to_account_id === patch.account_id)) {
+      throw new Error("Chuyển tiền nội bộ cần chọn tài khoản đích khác tài khoản nguồn.");
+    }
+    if (
+      (patch.type === "advance" || patch.type === "reimbursement") &&
+      !patch.related_person?.trim()
+    ) {
+      throw new Error("Vui lòng nhập tên nhân viên ứng trước / hoàn ứng.");
+    }
+
+    const now = nowIsoUtc();
+
+    return runInTransaction(async (db, store) => {
+      if (db) {
+        const rows = await db.select<FinancialTransaction[]>(
+          "SELECT * FROM financial_transactions WHERE id = $1",
+          [id]
+        );
+        const existing = rows[0];
+        if (!existing) throw new Error("Không tìm thấy giao dịch.");
+
+        const updated: FinancialTransaction = {
+          ...existing,
+          type: patch.type,
+          account_id: patch.account_id,
+          to_account_id: patch.type === "transfer" ? (patch.to_account_id ?? null) : null,
+          category: patch.category.trim() || existing.category,
+          amount,
+          related_person: patch.related_person?.trim() || null,
+          tx_date: patch.tx_date,
+          note: patch.note?.trim() || null,
+          updated_at: now,
+        };
+
+        await db.execute(
+          `UPDATE financial_transactions
+           SET type = $1, account_id = $2, to_account_id = $3, category = $4, amount = $5, related_person = $6, tx_date = $7, note = $8, updated_at = $9
+           WHERE id = $10`,
+          [
+            updated.type,
+            updated.account_id,
+            updated.to_account_id,
+            updated.category,
+            updated.amount,
+            updated.related_person,
+            updated.tx_date,
+            updated.note,
+            now,
+            id,
+          ]
+        );
+
+        await recalculateAllAccountBalancesSqlite(db, now);
+        if (existing.reference_type === "order" && existing.reference_id) {
+          await syncLinkedOrderPaymentSqlite(db, existing.reference_id, now);
+        }
+
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'financial_transaction', $2, 'adjust', $3, $4, $5, $6, $7, 'admin', 'local')`,
+          [
+            generateUuid(),
+            id,
+            `Admin chỉnh sửa phiếu ${existing.tx_code} (${existing.amount.toLocaleString("vi-VN")}đ → ${updated.amount.toLocaleString("vi-VN")}đ)`,
+            JSON.stringify(existing),
+            JSON.stringify(updated),
+            now,
+            now,
+          ]
+        );
+        return updated;
+      }
+
+      const idx = store.financialTransactions.findIndex((t) => t.id === id);
+      if (idx === -1) throw new Error("Không tìm thấy giao dịch.");
+      const existing = { ...store.financialTransactions[idx] };
+
+      const updated: FinancialTransaction = {
+        ...existing,
+        type: patch.type,
+        account_id: patch.account_id,
+        to_account_id: patch.type === "transfer" ? (patch.to_account_id ?? null) : null,
+        category: patch.category.trim() || existing.category,
+        amount,
+        related_person: patch.related_person?.trim() || null,
+        tx_date: patch.tx_date,
+        note: patch.note?.trim() || null,
+        updated_at: now,
+      };
+
+      store.financialTransactions[idx] = updated;
+      recalculateAllAccountBalancesMemory(store, now);
+      if (existing.reference_type === "order" && existing.reference_id) {
+        syncLinkedOrderPaymentMemory(store, existing.reference_id, now);
+      }
+
+      store.auditLogs.unshift({
+        id: generateUuid(),
+        entity_type: "financial_transaction",
+        entity_id: id,
+        action: "adjust",
+        reason: `Admin chỉnh sửa phiếu ${existing.tx_code} (${existing.amount.toLocaleString("vi-VN")}đ → ${updated.amount.toLocaleString("vi-VN")}đ)`,
+        before_snapshot: JSON.stringify(existing),
+        after_snapshot: JSON.stringify(updated),
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      });
+
+      return { ...updated };
+    });
+  },
+
+  /**
+   * Xóa giao dịch thu chi (Soft-delete & Auto-Recalculate):
+   * Tự động tính lại số dư tất cả tài khoản và lưu đầy đủ snapshot vào AuditLog.
+   */
+  async deleteTransaction(id: UUID): Promise<void> {
+    const now = nowIsoUtc();
+
+    await runInTransaction(async (db, store) => {
+      if (db) {
+        const rows = await db.select<FinancialTransaction[]>(
+          "SELECT * FROM financial_transactions WHERE id = $1",
+          [id]
+        );
+        const existing = rows[0];
+        if (!existing) throw new Error("Không tìm thấy giao dịch để xóa.");
+
+        await db.execute("DELETE FROM financial_transactions WHERE id = $1", [id]);
+        await recalculateAllAccountBalancesSqlite(db, now);
+        if (existing.reference_type === "order" && existing.reference_id) {
+          await syncLinkedOrderPaymentSqlite(db, existing.reference_id, now);
+        }
+
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'financial_transaction', $2, 'adjust', $3, $4, NULL, $5, $6, 'admin', 'local')`,
+          [
+            generateUuid(),
+            id,
+            `Admin xóa giao dịch ${existing.tx_code} (${existing.amount.toLocaleString("vi-VN")}đ) & tự động tính lại số dư quỹ`,
+            JSON.stringify(existing),
+            now,
+            now,
+          ]
+        );
+        return;
+      }
+
+      const idx = store.financialTransactions.findIndex((t) => t.id === id);
+      if (idx === -1) throw new Error("Không tìm thấy giao dịch để xóa.");
+      const existing = store.financialTransactions[idx];
+      store.financialTransactions.splice(idx, 1);
+
+      recalculateAllAccountBalancesMemory(store, now);
+      if (existing.reference_type === "order" && existing.reference_id) {
+        syncLinkedOrderPaymentMemory(store, existing.reference_id, now);
+      }
+
+      store.auditLogs.unshift({
+        id: generateUuid(),
+        entity_type: "financial_transaction",
+        entity_id: id,
+        action: "adjust",
+        reason: `Admin xóa giao dịch ${existing.tx_code} (${existing.amount.toLocaleString("vi-VN")}đ) & tự động tính lại số dư quỹ`,
+        before_snapshot: JSON.stringify(existing),
+        after_snapshot: null,
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      });
+    });
+  },
+};
+
+function recalculateAllAccountBalancesMemory(
+  store: ReturnType<typeof getInMemorySeedStore>,
+  now: string
+): void {
+  for (const acc of store.accounts) {
+    let balance = acc.opening_balance;
+    for (const tx of store.financialTransactions) {
+      if (tx.is_confirmed !== 1) continue;
+      if (tx.account_id === acc.id) {
+        balance += getSourceAccountDelta(tx.type, tx.amount);
+      }
+      if (tx.type === "transfer" && tx.to_account_id === acc.id) {
+        balance += tx.amount;
+      }
+    }
+    if (balance < 0) {
+      throw new Error(
+        `Không thể lưu vì làm âm số dư tài khoản "${acc.name}" (${balance.toLocaleString("vi-VN")}đ).`
+      );
+    }
+    acc.current_balance = balance;
+    acc.updated_at = now;
+  }
+}
+
+async function recalculateAllAccountBalancesSqlite(
+  db: NonNullable<Awaited<ReturnType<typeof getSqliteClient>>>,
+  now: string
+): Promise<void> {
+  const accounts = await db.select<Account[]>("SELECT * FROM accounts");
+  const txs = await db.select<FinancialTransaction[]>(
+    "SELECT * FROM financial_transactions WHERE is_confirmed = 1"
+  );
+  for (const acc of accounts) {
+    let balance = acc.opening_balance;
+    for (const tx of txs) {
+      if (tx.account_id === acc.id) {
+        balance += getSourceAccountDelta(tx.type, tx.amount);
+      }
+      if (tx.type === "transfer" && tx.to_account_id === acc.id) {
+        balance += tx.amount;
+      }
+    }
+    if (balance < 0) {
+      throw new Error(
+        `Không thể lưu vì làm âm số dư tài khoản "${acc.name}" (${balance.toLocaleString("vi-VN")}đ).`
+      );
+    }
+    await db.execute(
+      "UPDATE accounts SET current_balance = $1, updated_at = $2 WHERE id = $3",
+      [balance, now, acc.id]
+    );
+  }
+}
+
+function syncLinkedOrderPaymentMemory(
+  store: ReturnType<typeof getInMemorySeedStore>,
+  orderId: UUID,
+  now: string
+): void {
+  const order = store.orders.find((o) => o.id === orderId);
+  if (!order) return;
+
+  const paidSum = store.financialTransactions
+    .filter(
+      (tx) =>
+        tx.is_confirmed === 1 &&
+        tx.type === "income" &&
+        tx.reference_type === "order" &&
+        tx.reference_id === orderId
+    )
+    .reduce((sum, tx) => sum + tx.amount, 0);
+
+  order.paid_amount = paidSum;
+  order.debt_amount = Math.max(0, order.total_amount - paidSum);
+  order.payment_status =
+    paidSum <= 0 ? "pending" : paidSum >= order.total_amount ? "paid" : "partial";
+  order.updated_at = now;
+
+  const customer = store.customers.find((c) => c.id === order.customer_id);
+  if (customer) {
+    customer.receivable_balance = store.orders
+      .filter(
+        (o) => o.customer_id === customer.id && o.delivery_status !== "cancelled"
+      )
+      .reduce((sum, o) => sum + o.debt_amount, 0);
+    customer.updated_at = now;
+  }
+}
+
+async function syncLinkedOrderPaymentSqlite(
+  db: NonNullable<Awaited<ReturnType<typeof getSqliteClient>>>,
+  orderId: UUID,
+  now: string
+): Promise<void> {
+  const orderRows = await db.select<
+    Array<{ id: UUID; customer_id: UUID; total_amount: number }>
+  >("SELECT id, customer_id, total_amount FROM orders WHERE id = $1", [orderId]);
+  const order = orderRows[0];
+  if (!order) return;
+
+  const sumRows = await db.select<Array<{ paid_sum: number | null }>>(
+    `SELECT SUM(amount) AS paid_sum
+     FROM financial_transactions
+     WHERE is_confirmed = 1 AND type = 'income' AND reference_type = 'order' AND reference_id = $1`,
+    [orderId]
+  );
+  const paidSum = Math.round(Number(sumRows[0]?.paid_sum ?? 0));
+  const debtAmount = Math.max(0, order.total_amount - paidSum);
+  const paymentStatus =
+    paidSum <= 0 ? "pending" : paidSum >= order.total_amount ? "paid" : "partial";
+
+  await db.execute(
+    "UPDATE orders SET paid_amount = $1, debt_amount = $2, payment_status = $3, updated_at = $4 WHERE id = $5",
+    [paidSum, debtAmount, paymentStatus, now, orderId]
+  );
+
+  const custDebtRows = await db.select<Array<{ total_debt: number | null }>>(
+    "SELECT SUM(debt_amount) AS total_debt FROM orders WHERE customer_id = $1 AND delivery_status != 'cancelled'",
+    [order.customer_id]
+  );
+  await db.execute(
+    "UPDATE customers SET receivable_balance = $1, updated_at = $2 WHERE id = $3",
+    [Math.round(Number(custDebtRows[0]?.total_debt ?? 0)), now, order.customer_id]
+  );
+}

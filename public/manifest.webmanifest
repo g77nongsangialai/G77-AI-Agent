@@ -1,0 +1,10 @@
+{
+  "name": "G77 Nhập Nhanh Từ Xa",
+  "short_name": "G77 Mobile",
+  "description": "Nhập nhanh thu chi, ứng tiền và đơn hàng G77 Gạo Sát Dối gửi về máy chủ ở nhà.",
+  "start_url": "/mobile",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#15803D",
+  "lang": "vi"
+}

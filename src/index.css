@@ -1,0 +1,68 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Light Mode mặc định theo ui-design-rules.md */
+    --background: 210 40% 98%; /* #F8FAFC - Slate 50 */
+    --foreground: 222.2 47.4% 11.2%; /* #0F172A - Slate 900 */
+
+    --card: 0 0% 100%; /* #FFFFFF */
+    --card-foreground: 222.2 47.4% 11.2%;
+
+    /* Accent G77 Gạo Sát Dối: Xanh lá nông sản trầm #15803D */
+    --primary: 142.4 71.8% 29.2%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 210 40% 96.1%;
+    --secondary-foreground: 222.2 47.4% 11.2%;
+
+    --muted: 210 40% 96.1%;
+    --muted-foreground: 215.4 16.3% 46.9%;
+
+    --accent: 138 76% 97%;
+    --accent-foreground: 142.4 71.8% 29.2%;
+
+    /* Cảnh báo tồn kho thấp / công nợ: #DC2626 */
+    --destructive: 0 72.2% 50.6%;
+    --destructive-foreground: 0 0% 100%;
+
+    /* Viền mảnh #E2E8F0 - Slate 200 */
+    --border: 214.3 31.8% 91.4%;
+    --input: 214.3 31.8% 91.4%;
+    --ring: 142.4 71.8% 29.2%;
+
+    --radius: 0.5rem;
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-[#F8FAFC] text-slate-900 font-sans antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+/* Bắt buộc bật tabular-nums cho mọi con số tiền tệ và khối lượng */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  aside,
+  header {
+    display: none !important;
+  }
+
+  main {
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  body {
+    background: #ffffff !important;
+  }
+}

@@ -1,0 +1,1 @@
+export { InboxReviewCard } from "./InboxReviewCard";
