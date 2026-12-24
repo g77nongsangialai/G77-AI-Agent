@@ -226,6 +226,11 @@ export async function backupSqliteToFolder(): Promise<{
   const tableNames = Object.values(TABLES);
   let totalRows = 0;
 
+  const cleanMigrationSql = (SQLITE_MIGRATIONS[0]?.sql ?? "").replace(
+    /^\s*PRAGMA\s+foreign_keys\s*=\s*ON\s*;\s*$/gim,
+    ""
+  );
+
   const chunks: string[] = [
     `-- ============================================================================`,
     `-- G77 Business AI — SQLite Local Backup`,
@@ -233,9 +238,10 @@ export async function backupSqliteToFolder(): Promise<{
     `-- Nguồn: ${db ? "SQLite Native (g77_business.db)" : "Local Seed Store"}`,
     `-- ============================================================================`,
     "",
+    "PRAGMA foreign_keys = OFF;",
     "BEGIN TRANSACTION;",
     "",
-    SQLITE_MIGRATIONS[0]?.sql ?? "",
+    cleanMigrationSql,
     "",
   ];
 
@@ -283,7 +289,7 @@ export async function backupSqliteToFolder(): Promise<{
     }
   }
 
-  chunks.push("COMMIT;", "");
+  chunks.push("COMMIT;", "PRAGMA foreign_keys = ON;", "");
   const sqlDump = chunks.join("\n");
 
   const stamp = new Date()
@@ -294,23 +300,30 @@ export async function backupSqliteToFolder(): Promise<{
 
   const win = window as WindowWithFilePicker;
   if (typeof win.showSaveFilePicker === "function") {
-    const handle = await win.showSaveFilePicker({
-      suggestedName,
-      types: [
-        {
-          description: "SQLite Backup Dump (.sql)",
-          accept: { "application/sql": [".sql"] },
-        },
-      ],
-    });
-    const writable = await handle.createWritable();
-    await writable.write(sqlDump);
-    await writable.close();
-    return {
-      filename: handle.name || suggestedName,
-      savedVia: "windows-picker",
-      totalRows,
-    };
+    try {
+      const handle = await win.showSaveFilePicker({
+        suggestedName,
+        types: [
+          {
+            description: "SQLite Backup Dump (.sql)",
+            accept: { "application/sql": [".sql"] },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(sqlDump);
+      await writable.close();
+      return {
+        filename: handle.name || suggestedName,
+        savedVia: "windows-picker",
+        totalRows,
+      };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new Error("Đã hủy lưu file sao lưu.");
+      }
+      // Fallback sang download nếu picker không khả dụng trên WebView2
+    }
   }
 
   const blob = new Blob([sqlDump], { type: "application/sql;charset=utf-8" });
@@ -330,5 +343,7 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 10_000);
 }

@@ -25,7 +25,7 @@ function buildCode(type: FinancialTransaction["type"]): string {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const rand = String(Math.floor(100 + Math.random() * 900));
+  const rand = String(Math.floor(10000 + Math.random() * 90000));
   return `${prefixMap[type]}-${yy}${mm}-${rand}`;
 }
 
@@ -84,7 +84,10 @@ export const aiDraftCommitService = {
       sync_status: "local",
     };
 
-    const sourceDelta = draft.type === "income" ? amount : -amount;
+    const sourceDelta =
+      draft.type === "income" || draft.type === "reimbursement"
+        ? amount
+        : -amount;
 
     return runInTransaction(async (db, store) => {
       if (db) {
@@ -104,6 +107,13 @@ export const aiDraftCommitService = {
         );
 
         if (draft.type === "transfer" && to_account_id) {
+          const destAccs = await db.select<Account[]>(
+            "SELECT * FROM accounts WHERE id = $1",
+            [to_account_id]
+          );
+          if (!destAccs[0]) {
+            throw new Error("Tài khoản đích không tồn tại.");
+          }
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
             [amount, now, to_account_id]

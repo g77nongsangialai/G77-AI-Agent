@@ -67,7 +67,7 @@ function buildCode(prefix: string): string {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const rand = String(Math.floor(100 + Math.random() * 900));
+  const rand = String(Math.floor(10000 + Math.random() * 90000));
   return `${prefix}-${yy}${mm}-${rand}`;
 }
 
@@ -100,17 +100,26 @@ export const orderService = {
     const now = nowIsoUtc();
 
     return runInTransaction(async (db, store) => {
-      const nextNum = db
+      const existingCodes = db
         ? (
-            await db.select<Array<{ total: number }>>(
-              "SELECT COUNT(*) as total FROM customers"
+            await db.select<Array<{ customer_code: string }>>(
+              "SELECT customer_code FROM customers"
             )
-          )[0]?.total ?? 0
-        : store.customers.length;
+          ).map((r) => r.customer_code)
+        : store.customers.map((c) => c.customer_code);
+
+      let maxNum = 0;
+      for (const code of existingCodes) {
+        const match = code.match(/(\d+)$/);
+        if (match) {
+          const parsed = Number(match[1]);
+          if (Number.isFinite(parsed) && parsed > maxNum) maxNum = parsed;
+        }
+      }
 
       const customer: Customer = {
         id: generateUuid(),
-        customer_code: `KH-${String(nextNum + 1).padStart(3, "0")}`,
+        customer_code: `KH-${String(maxNum + 1).padStart(3, "0")}`,
         name,
         customer_type: input.customer_type,
         phone: input.phone?.trim() || null,
@@ -820,13 +829,17 @@ export const orderService = {
         const linkedTxs = await db.select<
           Array<{ id: UUID; account_id: UUID; amount: number }>
         >(
-          "SELECT id, account_id, amount FROM financial_transactions WHERE reference_type = 'order' AND reference_id = $1",
+          "SELECT id, account_id, amount FROM financial_transactions WHERE reference_type = 'order' AND reference_id = $1 AND type = 'income'",
           [orderId]
         );
         for (const tx of linkedTxs) {
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance - $1, updated_at = $2 WHERE id = $3",
             [tx.amount, now, tx.account_id]
+          );
+          await db.execute(
+            "UPDATE financial_transactions SET adjustment_of_id = NULL WHERE adjustment_of_id = $1",
+            [tx.id]
           );
           await db.execute("DELETE FROM financial_transactions WHERE id = $1", [
             tx.id,

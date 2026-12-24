@@ -102,7 +102,7 @@ function buildTxCode(type: FinancialTxType, isAdjustment = false): string {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const rand = String(Math.floor(100 + Math.random() * 900));
+  const rand = String(Math.floor(10000 + Math.random() * 90000));
   return `${isAdjustment ? "DC-" : ""}${map[type]}-${yy}${mm}-${rand}`;
 }
 
@@ -476,7 +476,7 @@ export const financeService = {
       type: input.type,
       account_id: input.account_id,
       to_account_id: input.type === "transfer" ? (input.to_account_id ?? null) : null,
-      category_id: input.category_id ?? null,
+      category_id: input.category_id?.trim() || null,
       category: input.category.trim() || "Giao dịch tài chính",
       amount,
       related_person: input.related_person?.trim() || null,
@@ -1016,6 +1016,10 @@ export const financeService = {
         const existing = rows[0];
         if (!existing) throw new Error("Không tìm thấy giao dịch để xóa.");
 
+        await db.execute(
+          "UPDATE financial_transactions SET adjustment_of_id = NULL WHERE adjustment_of_id = $1",
+          [id]
+        );
         await db.execute("DELETE FROM financial_transactions WHERE id = $1", [id]);
         await recalculateAllAccountBalancesSqlite(db, now);
         if (existing.reference_type === "order" && existing.reference_id) {

@@ -38,7 +38,7 @@ function buildPackagingCode(): string {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const rand = String(Math.floor(100 + Math.random() * 900));
+  const rand = String(Math.floor(10000 + Math.random() * 90000));
   return `PK-${yy}${mm}-${rand}`;
 }
 
@@ -580,7 +580,7 @@ export const packagingService = {
         }
 
         await db.execute(
-          "UPDATE rice_batches SET remaining_weight_kg = remaining_weight_kg + $1, updated_at = $2 WHERE id = $3",
+          "UPDATE rice_batches SET remaining_weight_kg = ROUND(remaining_weight_kg + $1, 3), updated_at = $2 WHERE id = $3",
           [log.input_weight_kg, now, log.rice_batch_id]
         );
         await db.execute(

@@ -127,6 +127,8 @@ export function saveSupabaseCredentials(
     window.localStorage.setItem(SETTINGS_ANON_KEY, cleanKey);
     if (cleanPin) {
       window.localStorage.setItem(SETTINGS_SYNC_PIN_KEY, cleanPin);
+    } else {
+      window.localStorage.removeItem(SETTINGS_SYNC_PIN_KEY);
     }
   }
   cachedClient = null;

@@ -56,10 +56,9 @@ export const dashboardService = {
       const reimbursementTotal = store.financialTransactions
         .filter((tx) => tx.type === "reimbursement" && tx.is_confirmed === 1)
         .reduce((sum, tx) => sum + tx.amount, 0);
-      const totalReceivables = store.orders.reduce(
-        (sum, o) => sum + o.debt_amount,
-        0
-      );
+      const totalReceivables = store.orders
+        .filter((o) => o.delivery_status !== "cancelled")
+        .reduce((sum, o) => sum + o.debt_amount, 0);
       const rawRiceRemainingKg = store.riceBatches.reduce(
         (sum, b) => sum + b.remaining_weight_kg,
         0
@@ -102,54 +101,79 @@ export const dashboardService = {
       };
     }
 
-    const accounts = await db.select<Account[]>(
-      "SELECT * FROM accounts WHERE is_active = 1 ORDER BY code ASC"
-    );
-    const riceBatches = await db.select<RiceBatch[]>(
-      "SELECT * FROM rice_batches ORDER BY import_date DESC"
-    );
-    const packaging = await db.select<PackagingInventory[]>(
-      "SELECT * FROM packaging_inventory ORDER BY size_kg ASC"
-    );
-    const skus = await db.select<ProductSKU[]>(
-      "SELECT * FROM product_skus WHERE is_active = 1 ORDER BY weight_kg ASC"
-    );
-    const recentOrders = await db.select<Order[]>(
-      "SELECT * FROM orders ORDER BY order_date DESC LIMIT 10"
-    );
-    const recentTransactions = await db.select<FinancialTransaction[]>(
-      "SELECT * FROM financial_transactions ORDER BY tx_date DESC LIMIT 10"
-    );
-    const lossRow = await db.select<Array<{ total_loss: number | null }>>(
-      "SELECT SUM(loss_weight_kg) as total_loss FROM packaging_logs"
-    );
+    const [
+      accounts,
+      riceBatches,
+      packaging,
+      skus,
+      recentOrders,
+      recentTransactions,
+      lossRow,
+      orderTotalsRow,
+      txTotalsRow,
+    ] = await Promise.all([
+      db.select<Account[]>(
+        "SELECT * FROM accounts WHERE is_active = 1 ORDER BY code ASC"
+      ),
+      db.select<RiceBatch[]>(
+        "SELECT * FROM rice_batches ORDER BY import_date DESC"
+      ),
+      db.select<PackagingInventory[]>(
+        "SELECT * FROM packaging_inventory ORDER BY size_kg ASC"
+      ),
+      db.select<ProductSKU[]>(
+        "SELECT * FROM product_skus WHERE is_active = 1 ORDER BY weight_kg ASC"
+      ),
+      db.select<Order[]>(
+        "SELECT * FROM orders ORDER BY order_date DESC LIMIT 10"
+      ),
+      db.select<FinancialTransaction[]>(
+        "SELECT * FROM financial_transactions ORDER BY tx_date DESC LIMIT 10"
+      ),
+      db.select<Array<{ total_loss: number | null }>>(
+        "SELECT COALESCE(SUM(loss_weight_kg), 0) as total_loss FROM packaging_logs"
+      ),
+      db.select<
+        Array<{
+          recognized_revenue: number | null;
+          total_receivables: number | null;
+        }>
+      >(
+        `SELECT
+          COALESCE(SUM(CASE WHEN delivery_status != 'cancelled' THEN total_amount ELSE 0 END), 0) as recognized_revenue,
+          COALESCE(SUM(CASE WHEN delivery_status != 'cancelled' THEN debt_amount ELSE 0 END), 0) as total_receivables
+         FROM orders`
+      ),
+      db.select<
+        Array<{
+          cash_collected: number | null;
+          cash_disbursed: number | null;
+          internal_transfer: number | null;
+          advance_total: number | null;
+          reimbursement_total: number | null;
+        }>
+      >(
+        `SELECT
+          COALESCE(SUM(CASE WHEN type = 'income' AND is_confirmed = 1 THEN amount ELSE 0 END), 0) as cash_collected,
+          COALESCE(SUM(CASE WHEN type = 'expense' AND is_confirmed = 1 THEN amount ELSE 0 END), 0) as cash_disbursed,
+          COALESCE(SUM(CASE WHEN type = 'transfer' AND is_confirmed = 1 THEN amount ELSE 0 END), 0) as internal_transfer,
+          COALESCE(SUM(CASE WHEN type = 'advance' AND is_confirmed = 1 THEN amount ELSE 0 END), 0) as advance_total,
+          COALESCE(SUM(CASE WHEN type = 'reimbursement' AND is_confirmed = 1 THEN amount ELSE 0 END), 0) as reimbursement_total
+         FROM financial_transactions`
+      ),
+    ]);
 
     const totalAccountBalance = accounts.reduce(
       (sum, a) => sum + a.current_balance,
       0
     );
-    const recognizedRevenue = recentOrders
-      .filter((o) => o.delivery_status !== "cancelled")
-      .reduce((sum, o) => sum + o.total_amount, 0);
-    const cashCollected = recentTransactions
-      .filter((tx) => tx.type === "income" && tx.is_confirmed === 1)
-      .reduce((sum, tx) => sum + tx.amount, 0);
-    const cashDisbursed = recentTransactions
-      .filter((tx) => tx.type === "expense" && tx.is_confirmed === 1)
-      .reduce((sum, tx) => sum + tx.amount, 0);
-    const internalTransferTotal = recentTransactions
-      .filter((tx) => tx.type === "transfer" && tx.is_confirmed === 1)
-      .reduce((sum, tx) => sum + tx.amount, 0);
-    const advanceTotal = recentTransactions
-      .filter((tx) => tx.type === "advance" && tx.is_confirmed === 1)
-      .reduce((sum, tx) => sum + tx.amount, 0);
-    const reimbursementTotal = recentTransactions
-      .filter((tx) => tx.type === "reimbursement" && tx.is_confirmed === 1)
-      .reduce((sum, tx) => sum + tx.amount, 0);
-    const totalReceivables = recentOrders.reduce(
-      (sum, o) => sum + o.debt_amount,
-      0
-    );
+    const recognizedRevenue = Number(orderTotalsRow[0]?.recognized_revenue ?? 0);
+    const totalReceivables = Number(orderTotalsRow[0]?.total_receivables ?? 0);
+    const cashCollected = Number(txTotalsRow[0]?.cash_collected ?? 0);
+    const cashDisbursed = Number(txTotalsRow[0]?.cash_disbursed ?? 0);
+    const internalTransferTotal = Number(txTotalsRow[0]?.internal_transfer ?? 0);
+    const advanceTotal = Number(txTotalsRow[0]?.advance_total ?? 0);
+    const reimbursementTotal = Number(txTotalsRow[0]?.reimbursement_total ?? 0);
 
     return {
       runtimeMode: "tauri-sqlite",

@@ -53,7 +53,7 @@ function buildCode(prefix: string): string {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const rand = String(Math.floor(100 + Math.random() * 900));
+  const rand = String(Math.floor(10000 + Math.random() * 90000));
   return `${prefix}-${yy}${mm}-${rand}`;
 }
 
@@ -282,6 +282,14 @@ export const inboxService = {
 
     await runInTransaction(async (db, store) => {
       if (db) {
+        const dupRows = await db.select<Array<{ total: number }>>(
+          "SELECT COUNT(*) as total FROM financial_transactions WHERE reference_type = 'pending_entry' AND reference_id = $1",
+          [input.entry_id]
+        );
+        if ((dupRows[0]?.total ?? 0) > 0) {
+          throw new Error("Bản ghi hộp thư này đã được duyệt và ghi sổ trước đó.");
+        }
+
         const accs = await db.select<Account[]>(
           "SELECT * FROM accounts WHERE id = $1",
           [input.account_id]

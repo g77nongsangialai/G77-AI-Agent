@@ -6,8 +6,9 @@ const BROWSER_STORE_KEY = "g77_browser_local_db_v1";
 const LOCAL_SNAPSHOT_CACHE_KEY = "g77_latest_dashboard_snapshot";
 
 let sqliteInstance: Database | null = null;
-let seedChecked = false;
+let sqliteInitPromise: Promise<Database | null> | null = null;
 let memoryStore: SeedDataset | null = null;
+let writeQueue: Promise<unknown> = Promise.resolve();
 
 function persistMemoryStore(store: SeedDataset): void {
   if (typeof window === "undefined") return;
@@ -35,16 +36,29 @@ export async function getSqliteClient(): Promise<Database | null> {
     return null;
   }
 
-  if (!sqliteInstance) {
-    sqliteInstance = await Database.load(DB_FILE_URI);
+  if (sqliteInstance) {
+    return sqliteInstance;
   }
 
-  if (!seedChecked) {
-    await ensureInitialSeed(sqliteInstance);
-    seedChecked = true;
+  if (!sqliteInitPromise) {
+    sqliteInitPromise = (async () => {
+      const db = await Database.load(DB_FILE_URI);
+      try {
+        await db.execute("PRAGMA busy_timeout = 5000");
+        await db.execute("PRAGMA foreign_keys = ON");
+      } catch {
+        // Bỏ qua nếu SQLite không hỗ trợ thay đổi pragma lúc runtime
+      }
+      await ensureInitialSeed(db);
+      sqliteInstance = db;
+      return db;
+    })().catch((err) => {
+      sqliteInitPromise = null;
+      throw err;
+    });
   }
 
-  return sqliteInstance;
+  return sqliteInitPromise;
 }
 
 export function getInMemorySeedStore(): SeedDataset {
@@ -93,6 +107,7 @@ export async function clearAllSeedData(): Promise<void> {
       await db.execute("DELETE FROM order_items");
       await db.execute("DELETE FROM orders");
       await db.execute("DELETE FROM packaging_logs");
+      await db.execute("UPDATE financial_transactions SET adjustment_of_id = NULL");
       await db.execute("DELETE FROM financial_transactions");
       await db.execute("DELETE FROM rice_batches");
       await db.execute("DELETE FROM product_skus");
@@ -149,42 +164,41 @@ export async function clearAllSeedData(): Promise<void> {
 }
 
 /**
- * Đảm bảo toàn vẹn giao dịch (atomic transaction):
- * - SQLite (Tauri): dùng BEGIN IMMEDIATE / COMMIT / ROLLBACK.
+ * Đảm bảo toàn vẹn & tuần tự hóa mọi thao tác ghi (serialized write mutex):
+ * - SQLite (Tauri): tauri-plugin-sql sử dụng connection pool nhiều kết nối, nên KHÔNG dùng
+ *   BEGIN/COMMIT rời rạc giữa các lệnh execute() (dễ gây SQLITE_BUSY / no transaction active).
+ *   Thay vào đó tuần tự hóa mọi thao tác ghi qua writeQueue kết hợp PRAGMA busy_timeout.
  * - Browser In-Memory Store: tạo snapshot trước khi chạy, rollback nguyên trạng nếu có lỗi,
  *   và lưu xuống localStorage sau khi thành công để giữ dữ liệu qua F5.
  */
 export async function runInTransaction<T>(
   operation: (db: Database | null, store: SeedDataset) => Promise<T>
 ): Promise<T> {
-  const db = await getSqliteClient();
+  const executeSerialized = async (): Promise<T> => {
+    const db = await getSqliteClient();
 
-  if (db) {
-    await db.execute("BEGIN IMMEDIATE");
+    if (db) {
+      return operation(db, getInMemorySeedStore());
+    }
+
+    const currentStore = getInMemorySeedStore();
+    const snapshot = structuredClone(currentStore);
     try {
-      const result = await operation(db, getInMemorySeedStore());
-      await db.execute("COMMIT");
+      const result = await operation(null, currentStore);
+      persistMemoryStore(currentStore);
       return result;
     } catch (error) {
-      try {
-        await db.execute("ROLLBACK");
-      } catch {
-        // Bỏ qua nếu SQLite đã tự rollback
-      }
+      memoryStore = snapshot;
       throw error;
     }
-  }
+  };
 
-  const currentStore = getInMemorySeedStore();
-  const snapshot = structuredClone(currentStore);
-  try {
-    const result = await operation(null, currentStore);
-    persistMemoryStore(currentStore);
-    return result;
-  } catch (error) {
-    memoryStore = snapshot;
-    throw error;
-  }
+  const next = writeQueue.then(executeSerialized, executeSerialized);
+  writeQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
 }
 
 export function generateUuid(): string {
@@ -207,16 +221,24 @@ export function roundWeightKg(value: number): number {
 }
 
 async function ensureInitialSeed(db: Database): Promise<void> {
-  const existing = await db.select<Array<{ total: number }>>(
-    "SELECT COUNT(*) as total FROM accounts"
-  );
-  if ((existing[0]?.total ?? 0) > 0) {
+  const [existingAccounts, existingCategories, existingAudit] = await Promise.all([
+    db.select<Array<{ total: number }>>("SELECT COUNT(*) as total FROM accounts"),
+    db.select<Array<{ total: number }>>(
+      "SELECT COUNT(*) as total FROM transaction_categories"
+    ),
+    db.select<Array<{ total: number }>>("SELECT COUNT(*) as total FROM audit_log"),
+  ]);
+  if (
+    (existingAccounts[0]?.total ?? 0) > 0 ||
+    (existingCategories[0]?.total ?? 0) > 0 ||
+    (existingAudit[0]?.total ?? 0) > 0
+  ) {
     return;
   }
 
   for (const acc of SEED_DATA.accounts) {
     await db.execute(
-      `INSERT INTO accounts
+      `INSERT OR IGNORE INTO accounts
         (id, code, name, account_type, bank_name, account_number, opening_balance, current_balance, is_active, created_at, updated_at, created_by, sync_status)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [
