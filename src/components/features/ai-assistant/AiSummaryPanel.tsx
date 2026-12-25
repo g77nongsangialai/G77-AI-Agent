@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import {
+  AlertCircle,
   AlertTriangle,
   MessageSquare,
   Send,
@@ -16,7 +17,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { formatKg, formatVND } from "@/lib/format";
+import { formatKg, formatVND, getErrorMessage } from "@/lib/format";
 import {
   aiService,
   type AiSummaryReport,
@@ -29,12 +30,17 @@ export function AiSummaryPanel() {
   const [qaHistory, setQaHistory] = useState<
     Array<{ question: string; answer: string; source: string }>
   >([]);
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
 
   const summaryMutation = useMutation({
     mutationFn: (targetPeriod: "week" | "month") =>
       aiService.generateBusinessSummary(targetPeriod),
     onSuccess: (result) => {
+      setErrorNotice(null);
       setSummary(result);
+    },
+    onError: (err: unknown) => {
+      setErrorNotice(getErrorMessage(err));
     },
   });
 
@@ -53,6 +59,7 @@ export function AiSummaryPanel() {
       return aiService.chatWithAssistant(turns, period);
     },
     onSuccess: (res, asked) => {
+      setErrorNotice(null);
       setQaHistory((prev) => [
         {
           question: asked,
@@ -63,16 +70,26 @@ export function AiSummaryPanel() {
       ]);
       setQuestion("");
     },
+    onError: (err: unknown) => {
+      setErrorNotice(getErrorMessage(err));
+    },
   });
 
   const handleAsk = (e: FormEvent) => {
     e.preventDefault();
     if (!question.trim()) return;
+    setErrorNotice(null);
     qaMutation.mutate(question);
   };
 
   return (
     <div className="space-y-5">
+      {errorNotice && (
+        <div className="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-[#DC2626]">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{errorNotice}</span>
+        </div>
+      )}
       <Card>
         <CardHeader className="border-b border-[#E2E8F0] pb-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

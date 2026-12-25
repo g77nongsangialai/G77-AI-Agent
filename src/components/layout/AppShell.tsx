@@ -4,6 +4,7 @@ import { AlertCircle, Info, X } from "lucide-react";
 import { FloatingAiChatBox } from "@/components/features/ai-assistant";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
+import { getErrorMessage } from "@/lib/format";
 import { inboxService } from "@/services/cloud/inboxService";
 import { snapshotService } from "@/services/cloud/snapshotService";
 import { useAppStore } from "@/store/useAppStore";
@@ -52,9 +53,14 @@ export function AppShell({ children, onLogout }: AppShellProps) {
       queryClient.invalidateQueries({ queryKey: ["cloud-inbox"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setConnectionState(navigator.onLine ? "online" : "offline");
-      setSyncError(err.message || "Đồng bộ Cloud thất bại. Vui lòng kiểm tra kết nối mạng và cấu hình Supabase.");
+      setSyncError(
+        getErrorMessage(
+          err,
+          "Đồng bộ Cloud thất bại. Vui lòng kiểm tra kết nối mạng và cấu hình Supabase."
+        )
+      );
     },
   });
 

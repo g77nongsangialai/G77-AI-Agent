@@ -5,6 +5,7 @@ import {
 } from "@/db/client";
 import { SEED_IDS } from "@/db/seed";
 import type { AiTransactionDraft } from "@/services/cloud/aiService";
+import { getSourceAccountDelta } from "@/services/local/financeService";
 import type { UUID } from "@/types/common";
 import type { Account, FinancialTransaction } from "@/types/domain";
 
@@ -51,6 +52,16 @@ export const aiDraftCommitService = {
     }
 
     const now = nowIsoUtc();
+    const lowerCatAndNote = `${draft.category} ${draft.note}`.toLowerCase();
+    const isRicePurchase =
+      lowerCatAndNote.includes("nhập lúa") ||
+      lowerCatAndNote.includes("nhập gạo") ||
+      lowerCatAndNote.includes("gạo xá");
+    const isPackagingPurchase =
+      lowerCatAndNote.includes("bao bì") ||
+      lowerCatAndNote.includes("túi hút") ||
+      lowerCatAndNote.includes("pa/pe");
+
     const categoryId =
       draft.type === "income"
         ? SEED_IDS.CAT_SALE_RETAIL
@@ -58,9 +69,33 @@ export const aiDraftCommitService = {
           ? SEED_IDS.CAT_INTERNAL_TRANSFER
           : draft.type === "advance" || draft.type === "reimbursement"
             ? SEED_IDS.CAT_STAFF_ADVANCE
-            : draft.category.toLowerCase().includes("bao bì")
-              ? SEED_IDS.CAT_BUY_PACKAGING
-              : SEED_IDS.CAT_SHIPPING;
+            : isRicePurchase
+              ? SEED_IDS.CAT_BUY_RICE
+              : isPackagingPurchase
+                ? SEED_IDS.CAT_BUY_PACKAGING
+                : SEED_IDS.CAT_SHIPPING;
+
+    const isStaffPaidForShop =
+      draft.type === "advance" &&
+      (lowerCatAndNote.includes("chi hộ") ||
+        lowerCatAndNote.includes("trả hộ") ||
+        lowerCatAndNote.includes("ứng tiền túi"));
+    const isShopRepayStaff =
+      draft.type === "reimbursement" &&
+      (lowerCatAndNote.includes("trả chi hộ") ||
+        lowerCatAndNote.includes("trả lại cho") ||
+        lowerCatAndNote.includes("shop trả"));
+
+    const refType = isStaffPaidForShop
+      ? "staff_paid_for_shop"
+      : isShopRepayStaff
+        ? "shop_repay_staff"
+        : "ai_draft";
+
+    const resolvedPerson =
+      draft.type === "advance" || draft.type === "reimbursement"
+        ? draft.related_person?.trim() || "Nhân viên"
+        : draft.related_person?.trim() || null;
 
     const tx: FinancialTransaction = {
       id: generateUuid(),
@@ -71,8 +106,8 @@ export const aiDraftCommitService = {
       category_id: categoryId,
       category: draft.category.trim() || "Chi phí phát sinh",
       amount,
-      related_person: draft.related_person?.trim() || null,
-      reference_type: "ai_draft",
+      related_person: resolvedPerson,
+      reference_type: refType,
       reference_id: null,
       tx_date: draft.tx_date,
       is_confirmed: 1,
@@ -84,10 +119,11 @@ export const aiDraftCommitService = {
       sync_status: "local",
     };
 
-    const sourceDelta =
-      draft.type === "income" || draft.type === "reimbursement"
-        ? amount
-        : -amount;
+    const sourceDelta = getSourceAccountDelta(
+      tx.type,
+      amount,
+      tx.reference_type
+    );
 
     return runInTransaction(async (db, store) => {
       if (db) {
@@ -98,11 +134,6 @@ export const aiDraftCommitService = {
         const srcAcc = accs[0];
         if (!srcAcc) throw new Error("Tài khoản không tồn tại.");
 
-        await db.execute(
-          "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
-          [sourceDelta, now, account_id]
-        );
-
         if (draft.type === "transfer" && to_account_id) {
           const destAccs = await db.select<Account[]>(
             "SELECT * FROM accounts WHERE id = $1",
@@ -111,6 +142,16 @@ export const aiDraftCommitService = {
           if (!destAccs[0]) {
             throw new Error("Tài khoản đích không tồn tại.");
           }
+        }
+
+        if (sourceDelta !== 0) {
+          await db.execute(
+            "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+            [sourceDelta, now, account_id]
+          );
+        }
+
+        if (draft.type === "transfer" && to_account_id) {
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
             [amount, now, to_account_id]
@@ -120,7 +161,7 @@ export const aiDraftCommitService = {
         await db.execute(
           `INSERT INTO financial_transactions
             (id, tx_code, type, account_id, to_account_id, category_id, category, amount, related_person, reference_type, reference_id, tx_date, is_confirmed, adjustment_of_id, note, created_at, updated_at, created_by, sync_status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ai_draft', NULL, $10, 1, NULL, $11, $12, $13, 'admin', 'local')`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, 1, NULL, $12, $13, $14, 'admin', 'local')`,
           [
             tx.id,
             tx.tx_code,
@@ -131,6 +172,7 @@ export const aiDraftCommitService = {
             tx.category,
             tx.amount,
             tx.related_person,
+            tx.reference_type,
             tx.tx_date,
             tx.note,
             now,

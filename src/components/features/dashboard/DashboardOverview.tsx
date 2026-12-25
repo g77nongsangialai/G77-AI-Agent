@@ -88,6 +88,15 @@ export function DashboardOverview() {
     );
   });
 
+  const filteredBatches = summary.riceBatches.filter((batch) => {
+    if (!normalizedQuery) return true;
+    return (
+      batch.batch_code.toLowerCase().includes(normalizedQuery) ||
+      batch.rice_type.toLowerCase().includes(normalizedQuery) ||
+      batch.supplier.toLowerCase().includes(normalizedQuery)
+    );
+  });
+
   const totalAlerts =
     summary.lowStockPackaging.length + summary.lowStockSkus.length;
 
@@ -408,13 +417,13 @@ export function DashboardOverview() {
               </button>
             </CardHeader>
             <CardContent className="p-0">
-              {summary.riceBatches.length === 0 ? (
+              {filteredBatches.length === 0 ? (
                 <div className="p-6 text-center text-sm text-slate-400">
                   Chưa có lô gạo trong kho.
                 </div>
               ) : (
                 <div className="divide-y divide-[#E2E8F0]">
-                  {summary.riceBatches.slice(0, 4).map((batch) => (
+                  {filteredBatches.slice(0, 4).map((batch) => (
                     <div key={batch.id} className="px-6 py-3.5 text-sm">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-slate-800">

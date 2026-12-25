@@ -130,7 +130,7 @@ export const packagingService = {
       lossWeightKg < 0
     ) {
       throw new Error(
-        "Bắt buộc nhập hao hụt thực tế (loss_weight_kg >= 0 kg)."
+        "Bắt buộc nhập khối lượng hao hụt thực tế (tối thiểu 0 kg)."
       );
     }
 

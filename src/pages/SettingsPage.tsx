@@ -8,6 +8,7 @@ import {
   CloudUpload,
   Eye,
   KeyRound,
+  Lock,
   RefreshCw,
   Settings2,
   ShieldCheck,
@@ -31,6 +32,7 @@ import {
 } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
+import { getErrorMessage } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { snapshotService } from "@/services/cloud/snapshotService";
 import {
@@ -38,7 +40,7 @@ import {
   getSupabaseCredentials,
   saveSupabaseCredentials,
 } from "@/services/cloud/supabaseClient";
-import { clearAllSeedData } from "@/services/local";
+import { authService, clearAllSeedData } from "@/services/local";
 import { useAppStore } from "@/store/useAppStore";
 
 type SettingsTabKey = "ai-assistant" | "ai-config" | "cloud-sync" | "app-update";
@@ -55,6 +57,9 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
   const [anonKey, setAnonKey] = useState(existing?.anonKey ?? "");
   const [adminSyncPin, setAdminSyncPin] = useState(existing?.adminSyncPin ?? "");
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -74,9 +79,9 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
           "Đã dọn sạch toàn bộ dữ liệu mẫu! Số dư quỹ, tồn kho và sổ đơn hàng đã về 0 — sẵn sàng nhập số liệu thật.",
       });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setConfirmClearOpen(false);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -88,12 +93,33 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
         type: "success",
         message:
           res.mode === "supabase"
-            ? "Đã đẩy bản sao tổng quan mới nhất lên bảng dashboard_snapshots trên Supabase!"
-            : "Đã cập nhật bản snapshot tổng quan cục bộ (có thể xem ngay ở Web Read-only).",
+            ? "Đã đẩy bản sao tổng quan mới nhất lên Cloud cho trang Web chỉ đọc!"
+            : "Đã cập nhật bản tổng quan cục bộ (có thể xem ngay ở giao diện Web chỉ đọc).",
       });
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
+    },
+  });
+
+  const changePwdMutation = useMutation({
+    mutationFn: async () => {
+      if (newPwd !== confirmPwd) {
+        throw new Error("Mật khẩu mới nhập lại chưa khớp.");
+      }
+      await authService.changePassword(currentPwd, newPwd);
+    },
+    onSuccess: () => {
+      setCurrentPwd("");
+      setNewPwd("");
+      setConfirmPwd("");
+      setFeedback({
+        type: "success",
+        message: "Đã đổi mật khẩu đăng nhập Admin thành công.",
+      });
+    },
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -109,7 +135,7 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
           "Đã lưu cấu hình Supabase URL, Anon Key và Mã bí mật đồng bộ Admin (Sync PIN) trên máy cục bộ.",
       });
     } catch (err) {
-      setFeedback({ type: "error", message: (err as Error).message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     }
   };
 
@@ -273,7 +299,7 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
               <form onSubmit={handleSave} className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-slate-700">
-                    Supabase Project URL (`VITE_SUPABASE_URL`)
+                    Supabase Project URL
                   </label>
                   <Input
                     value={url}
@@ -315,7 +341,7 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
                   <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                     <ShieldCheck className="h-4 w-4 text-[#15803D]" />
                     <span>
-                      File SQL tạo bảng &amp; RLS nằm tại `supabase/schema.sql`.
+                      Bảo mật bằng phân quyền RLS và hàm xác thực PIN trên Cloud.
                     </span>
                   </div>
                   <div className="flex items-center gap-2">
@@ -367,7 +393,7 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
                     </span>
                   </div>
                   <span className="text-[11px] font-normal opacity-90">
-                    Cập nhật `dashboard_snapshots`
+                    Cập nhật số liệu Web chỉ đọc
                   </span>
                 </Button>
 
@@ -379,10 +405,10 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
                 >
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
                     <Smartphone className="h-4 w-4 text-[#15803D]" />
-                    <span>Mở Mobile Quick Entry</span>
+                    <span>Mở Nhập nhanh từ xa</span>
                   </div>
                   <span className="text-[11px] font-normal text-slate-500">
-                    Route `/mobile` hoặc `?mode=mobile`
+                    Giao diện điện thoại (/mobile)
                   </span>
                 </Button>
 
@@ -394,10 +420,10 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
                 >
                   <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
                     <Eye className="h-4 w-4 text-[#B45309]" />
-                    <span>Mở Web Dashboard Read-only</span>
+                    <span>Mở Web Dashboard chỉ đọc</span>
                   </div>
                   <span className="text-[11px] font-normal text-slate-500">
-                    Route `/readonly` hoặc `?mode=readonly`
+                    Giao diện xem báo cáo (/readonly)
                   </span>
                 </Button>
               </div>
@@ -418,6 +444,53 @@ export function SettingsPage({ onOpenStandaloneMode }: SettingsPageProps) {
                   <span>{feedback.message}</span>
                 </div>
               )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="border-b border-[#E2E8F0] pb-4">
+              <CardTitle className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-[#15803D]" />
+                Đổi mật khẩu đăng nhập Admin
+              </CardTitle>
+              <CardDescription>
+                Bảo vệ quyền truy cập sổ gốc trên máy tính Windows này.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setFeedback(null);
+                  changePwdMutation.mutate();
+                }}
+                className="grid grid-cols-1 gap-3 md:grid-cols-4"
+              >
+                <Input
+                  type="password"
+                  value={currentPwd}
+                  onChange={(e) => setCurrentPwd(e.target.value)}
+                  placeholder="Mật khẩu hiện tại *"
+                  required
+                />
+                <Input
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  placeholder="Mật khẩu mới (≥ 6 ký tự) *"
+                  required
+                />
+                <Input
+                  type="password"
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  placeholder="Nhập lại mật khẩu mới *"
+                  required
+                />
+                <Button type="submit" disabled={changePwdMutation.isPending}>
+                  {changePwdMutation.isPending ? "Đang lưu..." : "Đổi mật khẩu"}
+                </Button>
+              </form>
             </CardContent>
           </Card>
         </div>

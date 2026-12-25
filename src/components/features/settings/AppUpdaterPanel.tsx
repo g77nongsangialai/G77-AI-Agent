@@ -16,6 +16,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { getErrorMessage } from "@/lib/format";
 import {
   updaterService,
   type UpdateCheckResult,
@@ -52,9 +53,12 @@ export function AppUpdaterPanel() {
   useEffect(() => {
     let active = true;
     setIsDesktop(updaterService.isDesktopSupported());
-    updaterService.getCurrentVersion().then((ver) => {
-      if (active) setCurrentVersion(ver);
-    });
+    updaterService
+      .getCurrentVersion()
+      .then((ver) => {
+        if (active) setCurrentVersion(ver);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -81,9 +85,7 @@ export function AppUpdaterPanel() {
       });
     } catch (err) {
       setInstallError(
-        err instanceof Error
-          ? err.message
-          : "Không thể cài đặt bản cập nhật. Vui lòng thử lại."
+        getErrorMessage(err, "Không thể cài đặt bản cập nhật. Vui lòng thử lại.")
       );
       setInstalling(false);
     }

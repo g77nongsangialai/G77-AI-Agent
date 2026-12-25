@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatDateTimeVN, formatVND } from "@/lib/format";
+import { formatDateTimeVN, formatVND, todayLocalYmd } from "@/lib/format";
 import type { ApprovePendingEntryInput } from "@/services/cloud/inboxService";
 import type { PendingEntry, PendingEntryType } from "@/types/cloud";
 import type { Account } from "@/types/domain";
@@ -13,7 +13,7 @@ import type { Account } from "@/types/domain";
 const TYPE_LABELS: Record<PendingEntryType, string> = {
   income: "Thu tiền",
   expense: "Chi phí",
-  advance: "NV ứng trước",
+  advance: "NV chi hộ",
   order: "Đơn mới",
 };
 
@@ -42,13 +42,23 @@ export function InboxReviewCard({
   const [note, setNote] = useState(entry.payload.note ?? "");
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? "");
   const [txDate, setTxDate] = useState(
-    (entry.remote_created_at || new Date().toISOString()).slice(0, 10)
+    entry.remote_created_at
+      ? todayLocalYmd(new Date(entry.remote_created_at))
+      : todayLocalYmd()
   );
 
   const selectedAccountId = accountId || accounts[0]?.id || "";
   const isPending = entry.status === "pending";
 
   const handleApproveClick = () => {
+    const combinedNote = [
+      entry.payload.customer_name
+        ? `Khách: ${entry.payload.customer_name}`
+        : "",
+      note.trim(),
+    ]
+      .filter(Boolean)
+      .join(" • ");
     onApprove({
       entry_id: entry.id,
       entry_type: entryType,
@@ -56,7 +66,7 @@ export function InboxReviewCard({
       title,
       account_id: selectedAccountId,
       related_person: relatedPerson || undefined,
-      note: note || undefined,
+      note: combinedNote || undefined,
       tx_date: txDate,
     });
   };
@@ -102,7 +112,8 @@ export function InboxReviewCard({
               </Badge>
               <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
                 <Smartphone className="h-3 w-3" />
-                {entry.source} • {formatDateTimeVN(entry.remote_created_at)}
+                {entry.source === "mobile_web" ? "Điện thoại từ xa" : entry.source} •{" "}
+                {formatDateTimeVN(entry.remote_created_at)}
               </span>
             </div>
 

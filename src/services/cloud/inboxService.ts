@@ -231,6 +231,21 @@ export const inboxService = {
       throw new Error("Vui lòng chọn tài khoản tiền mặt/ngân hàng.");
     }
 
+    // Kiểm tra trước kết nối & Sync PIN nếu đang dùng Cloud Supabase để tránh ghi cục bộ nửa chừng rồi lỗi
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        throw new Error(
+          "Thiết bị đang ngoại tuyến nên chưa thể duyệt đồng bộ lên Cloud Inbox."
+        );
+      }
+      if (!getAdminSyncPin()) {
+        throw new Error(
+          "Chưa nhập Mã bí mật đồng bộ Admin (Sync PIN) trong trang Cài đặt → Đồng bộ Cloud."
+        );
+      }
+    }
+
     const now = nowIsoUtc();
     const txType: FinancialTransaction["type"] =
       input.entry_type === "income" || input.entry_type === "order"
@@ -253,8 +268,16 @@ export const inboxService = {
         : txType === "income"
           ? "Thu tiền bán lẻ gạo sát dối"
           : txType === "advance"
-            ? "Nhân viên ứng trước / Hoàn ứng"
+            ? "Nhân viên chi hộ (duyệt từ Hộp thư từ xa)"
             : "Chi phí phát sinh (duyệt từ Hộp thư từ xa)";
+
+    // Khoản 'advance' gửi từ Mobile là 'Nhân viên chi hộ' -> Shop nợ nhân viên, chưa trừ quỹ shop
+    const refType =
+      txType === "advance" ? "staff_paid_for_shop" : "pending_entry";
+    const resolvedPerson =
+      txType === "advance"
+        ? input.related_person?.trim() || "Nhân viên"
+        : input.related_person?.trim() || null;
 
     const createdTx: FinancialTransaction = {
       id: generateUuid(),
@@ -265,8 +288,8 @@ export const inboxService = {
       category_id: categoryId,
       category: categoryName,
       amount,
-      related_person: input.related_person?.trim() || null,
-      reference_type: "pending_entry",
+      related_person: resolvedPerson,
+      reference_type: refType,
       reference_id: input.entry_id,
       tx_date: input.tx_date,
       is_confirmed: 1,
@@ -278,16 +301,24 @@ export const inboxService = {
       sync_status: "synced",
     };
 
-    const balanceDelta = txType === "income" ? amount : -amount;
+    const balanceDelta =
+      txType === "income" ? amount : txType === "advance" ? 0 : -amount;
+
+    let finalTx: FinancialTransaction = createdTx;
 
     await runInTransaction(async (db, store) => {
       if (db) {
-        const dupRows = await db.select<Array<{ total: number }>>(
-          "SELECT COUNT(*) as total FROM financial_transactions WHERE reference_type = 'pending_entry' AND reference_id = $1",
+        const existingTxs = await db.select<FinancialTransaction[]>(
+          "SELECT * FROM financial_transactions WHERE reference_id = $1 AND reference_type IN ('pending_entry', 'staff_paid_for_shop')",
           [input.entry_id]
         );
-        if ((dupRows[0]?.total ?? 0) > 0) {
-          throw new Error("Bản ghi hộp thư này đã được duyệt và ghi sổ trước đó.");
+        if (existingTxs.length > 0) {
+          finalTx = existingTxs[0];
+          await db.execute(
+            "UPDATE pending_entries_cache SET status = 'imported', updated_at = $1, sync_status = 'synced' WHERE id = $2",
+            [now, input.entry_id]
+          );
+          return;
         }
 
         const accs = await db.select<Account[]>(
@@ -297,15 +328,17 @@ export const inboxService = {
         const acc = accs[0];
         if (!acc) throw new Error("Tài khoản đã chọn không tồn tại.");
 
-        await db.execute(
-          "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
-          [balanceDelta, now, acc.id]
-        );
+        if (balanceDelta !== 0) {
+          await db.execute(
+            "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+            [balanceDelta, now, acc.id]
+          );
+        }
 
         await db.execute(
           `INSERT INTO financial_transactions
             (id, tx_code, type, account_id, to_account_id, category_id, category, amount, related_person, reference_type, reference_id, tx_date, is_confirmed, adjustment_of_id, note, created_at, updated_at, created_by, sync_status)
-           VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, 'pending_entry', $9, $10, 1, NULL, $11, $12, $13, 'admin', 'synced')`,
+           VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, 1, NULL, $12, $13, $14, 'admin', 'synced')`,
           [
             createdTx.id,
             createdTx.tx_code,
@@ -315,6 +348,7 @@ export const inboxService = {
             createdTx.category,
             createdTx.amount,
             createdTx.related_person,
+            createdTx.reference_type,
             createdTx.reference_id,
             createdTx.tx_date,
             createdTx.note,
@@ -342,11 +376,30 @@ export const inboxService = {
           [now, input.entry_id]
         );
       } else {
+        const existingMem = store.financialTransactions.find(
+          (t) =>
+            t.reference_id === input.entry_id &&
+            (t.reference_type === "pending_entry" ||
+              t.reference_type === "staff_paid_for_shop")
+        );
+        if (existingMem) {
+          finalTx = existingMem;
+          const cached = store.pendingEntries.find((e) => e.id === input.entry_id);
+          if (cached) {
+            cached.status = "imported";
+            cached.updated_at = now;
+            cached.sync_status = "synced";
+          }
+          return;
+        }
+
         const acc = store.accounts.find((a) => a.id === input.account_id);
         if (!acc) throw new Error("Tài khoản đã chọn không tồn tại.");
 
-        acc.current_balance += balanceDelta;
-        acc.updated_at = now;
+        if (balanceDelta !== 0) {
+          acc.current_balance += balanceDelta;
+          acc.updated_at = now;
+        }
         store.financialTransactions.unshift(createdTx);
 
         store.auditLogs.unshift({
@@ -373,10 +426,24 @@ export const inboxService = {
     });
 
     await this.markEntryStatus(input.entry_id, "imported");
-    return createdTx;
+    return finalTx;
   },
 
   async rejectEntry(entryId: UUID, reason = "Admin từ chối bản ghi nhập từ xa"): Promise<void> {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        throw new Error(
+          "Thiết bị đang ngoại tuyến nên chưa thể từ chối đồng bộ trên Cloud Inbox."
+        );
+      }
+      if (!getAdminSyncPin()) {
+        throw new Error(
+          "Chưa nhập Mã bí mật đồng bộ Admin (Sync PIN) trong trang Cài đặt → Đồng bộ Cloud."
+        );
+      }
+    }
+
     const now = nowIsoUtc();
     await runInTransaction(async (db, store) => {
       if (db) {

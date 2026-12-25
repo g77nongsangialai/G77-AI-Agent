@@ -86,6 +86,19 @@ export function buildExcelWorkbook(report: AnalyticsReport): XLSX.WorkBook {
   const wsKpi = XLSX.utils.json_to_sheet(kpiRows);
   XLSX.utils.book_append_sheet(wb, wsKpi, "Tong_Quan_KPI");
 
+  const PAYMENT_LABEL: Record<string, string> = {
+    paid: "Đã thu đủ",
+    partial: "Thu một phần",
+    pending: "Ghi nợ",
+  };
+  const TX_TYPE_LABEL: Record<string, string> = {
+    income: "Thực thu",
+    expense: "Thực chi",
+    transfer: "Chuyển nội bộ",
+    advance: "Chi hộ / Tạm ứng",
+    reimbursement: "Hoàn ứng / Trả chi hộ",
+  };
+
   const orderRows = report.sourceOrders.map((o) => ({
     "Mã đơn": o.order_code,
     "Ngày": o.order_date,
@@ -95,7 +108,7 @@ export function buildExcelWorkbook(report: AnalyticsReport): XLSX.WorkBook {
     "Công nợ (VNĐ)": o.debt_amount,
     "Giá vốn COGS (VNĐ)": o.cogs,
     "Lãi gộp (VNĐ)": o.gross_profit,
-    "Trạng thái TT": o.payment_status,
+    "Trạng thái TT": PAYMENT_LABEL[o.payment_status] ?? o.payment_status,
     "Ghi chú": o.note ?? "",
   }));
   const wsOrders = XLSX.utils.json_to_sheet(
@@ -122,7 +135,7 @@ export function buildExcelWorkbook(report: AnalyticsReport): XLSX.WorkBook {
   const txRows = report.sourceTransactions.map((tx) => ({
     "Mã phiếu": tx.tx_code,
     "Ngày": tx.tx_date,
-    "Loại": tx.type,
+    "Loại": TX_TYPE_LABEL[tx.type] ?? tx.type,
     "Danh mục": tx.category,
     "Số tiền (VNĐ)": tx.amount,
     "Nhân viên": tx.related_person ?? "",
@@ -320,7 +333,9 @@ export async function backupSqliteToFolder(): Promise<{
       };
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
-        throw new Error("Đã hủy lưu file sao lưu.");
+        const cancelErr = new Error("Đã hủy lưu file sao lưu.");
+        cancelErr.name = "AbortError";
+        throw cancelErr;
       }
       // Fallback sang download nếu picker không khả dụng trên WebView2
     }

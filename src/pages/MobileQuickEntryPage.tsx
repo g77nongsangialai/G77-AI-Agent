@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatVND } from "@/lib/format";
+import { formatVND, getErrorMessage } from "@/lib/format";
 import { inboxService } from "@/services/cloud/inboxService";
 import { cn } from "@/lib/utils";
 import type { PendingEntryType } from "@/types/cloud";
@@ -102,8 +102,8 @@ export function MobileQuickEntryPage({
       setRelatedPerson("");
       setCustomerName("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 

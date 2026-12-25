@@ -13,7 +13,7 @@ import {
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
-import { formatVND } from "@/lib/format";
+import { formatVND, getErrorMessage } from "@/lib/format";
 import { orderService } from "@/services/local";
 import type { Customer, CustomerType } from "@/types/domain";
 
@@ -42,25 +42,31 @@ export function CustomersTab() {
       }),
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["sales"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "debt-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setEditingCustomer(null);
       setFeedback({
         type: "success",
         message: `Đã cập nhật khách hàng ${updated.name}.`,
       });
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => orderService.deleteCustomer(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["sales"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "debt-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setDeletingCustomer(null);
       setFeedback({ type: "success", message: "Đã xóa khách hàng." });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setDeletingCustomer(null);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -80,6 +86,7 @@ export function CustomersTab() {
       }),
     onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey: ["sales"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "debt-overview"] });
       setFeedback({
         type: "success",
         message: `Đã thêm khách hàng ${created.customer_code} — ${created.name}.`,
@@ -89,8 +96,8 @@ export function CustomersTab() {
       setAddress("");
       setNotes("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -111,7 +118,7 @@ export function CustomersTab() {
             Thêm khách hàng lẻ / đại lý sỉ
           </CardTitle>
           <CardDescription>
-            Phân loại khách lẻ (`retail`) hoặc đại lý sỉ (`wholesale`) để tự động áp dụng bảng giá khi lên đơn.
+            Phân loại khách lẻ hoặc đại lý sỉ để tự động áp dụng đúng bảng giá khi lên đơn.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-5">

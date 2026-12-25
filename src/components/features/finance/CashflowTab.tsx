@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/card";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatVND } from "@/lib/format";
+import { formatVND, getErrorMessage, todayLocalYmd } from "@/lib/format";
 import { financeService } from "@/services/local/financeService";
 import type { FinancialTxType } from "@/types/domain";
 
@@ -79,7 +79,7 @@ export function CashflowTab() {
   const [categoryId, setCategoryId] = useState("");
   const [amount, setAmount] = useState("");
   const [relatedPerson, setRelatedPerson] = useState("");
-  const [txDate, setTxDate] = useState(new Date().toISOString().slice(0, 10));
+  const [txDate, setTxDate] = useState(todayLocalYmd());
   const [note, setNote] = useState("");
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -156,8 +156,8 @@ export function CashflowTab() {
       setNote("");
       setRelatedPerson("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -311,6 +311,15 @@ export function CashflowTab() {
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-5">
+          {activeAccounts.length === 0 && (
+            <div className="mb-4 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>
+                Chưa có tài khoản tiền mặt hoặc ngân hàng nào. Vui lòng chuyển sang tab{" "}
+                <strong>Tài khoản &amp; Danh mục</strong> để tạo tài khoản trước khi ghi sổ.
+              </span>
+            </div>
+          )}
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div className="space-y-1.5">

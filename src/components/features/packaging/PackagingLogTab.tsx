@@ -13,7 +13,7 @@ import {
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
-import { formatCount, formatKg } from "@/lib/format";
+import { formatCount, formatKg, getErrorMessage, todayLocalYmd } from "@/lib/format";
 import {
   inventoryService,
   packagingService,
@@ -25,9 +25,7 @@ export function PackagingLogTab() {
   const [riceBatchId, setRiceBatchId] = useState("");
   const [productSkuId, setProductSkuId] = useState("");
   const [packagingId, setPackagingId] = useState("");
-  const [packedDate, setPackedDate] = useState(
-    new Date().toISOString().slice(0, 10)
-  );
+  const [packedDate, setPackedDate] = useState(todayLocalYmd());
   const [bagsProduced, setBagsProduced] = useState("");
   const [lossWeightKg, setLossWeightKg] = useState("");
   const [note, setNote] = useState("");
@@ -49,13 +47,16 @@ export function PackagingLogTab() {
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
       setEditingLog(null);
       setFeedback({
         type: "success",
         message: `Đã cập nhật phiếu ${updated.log_code} và tự động tính lại tồn gạo xá, túi PA/PE & thành phẩm.`,
       });
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const deleteLogMutation = useMutation({
@@ -63,15 +64,17 @@ export function PackagingLogTab() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
       setDeletingLog(null);
       setFeedback({
         type: "success",
         message: "Đã xóa phiếu đóng gói và tự động hoàn lại tồn kho gạo xá + túi PA/PE.",
       });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setDeletingLog(null);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -133,14 +136,18 @@ export function PackagingLogTab() {
     onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
       setFeedback({
         type: "success",
         message: `Đã ghi sổ ${created.log_code}: Trừ ${formatKg(created.input_weight_kg)} gạo xá + ${created.bags_produced} túi PA/PE, cộng +${created.bags_produced} túi thành phẩm (hao hụt ${formatKg(created.loss_weight_kg)}).`,
       });
+      setBagsProduced("");
+      setLossWeightKg("");
       setNote("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -164,6 +171,15 @@ export function PackagingLogTab() {
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-5">
+          {(batches.length === 0 || skus.length === 0) && (
+            <div className="mb-4 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>
+                Cần khai báo ít nhất 1 lô gạo xá và 1 mã thành phẩm ở mục{" "}
+                <strong>Kho &amp; Lô gạo</strong> trước khi tạo phiếu đóng gói.
+              </span>
+            </div>
+          )}
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div className="space-y-1.5">
@@ -185,7 +201,7 @@ export function PackagingLogTab() {
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-700">
-                  2. Thành phẩm đóng túi (`ProductSKU`) *
+                  2. Thành phẩm đóng túi *
                 </label>
                 <select
                   value={selectedSkuId}
@@ -233,7 +249,7 @@ export function PackagingLogTab() {
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-slate-700">
-                  Hao hụt thực tế `loss_weight_kg` (kg) *
+                  Hao hụt thực tế (kg) *
                 </label>
                 <Input
                   type="number"

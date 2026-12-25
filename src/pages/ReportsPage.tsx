@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  AlertCircle,
   Calendar,
   CheckCircle2,
   Download,
@@ -24,7 +25,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { formatCount, formatVND } from "@/lib/format";
+import { formatCount, formatVND, getErrorMessage, todayLocalYmd } from "@/lib/format";
 import {
   analyticsService,
   backupSqliteToFolder,
@@ -45,11 +46,16 @@ const PERIOD_PRESETS: Array<{ key: AnalyticsPeriodPreset; label: string }> = [
 ];
 
 export function ReportsPage() {
+  const todayStr = todayLocalYmd();
+  const firstOfMonthStr = `${todayStr.slice(0, 7)}-01`;
   const [preset, setPreset] = useState<AnalyticsPeriodPreset>("month");
-  const [customFrom, setCustomFrom] = useState("2026-12-01");
-  const [customTo, setCustomTo] = useState("2026-12-31");
+  const [customFrom, setCustomFrom] = useState(firstOfMonthStr);
+  const [customTo, setCustomTo] = useState(todayStr);
   const [drilldown, setDrilldown] = useState<DrilldownSelection | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
   const [isBackingUp, setIsBackingUp] = useState(false);
 
   const dateRange = useMemo(
@@ -65,13 +71,19 @@ export function ReportsPage() {
   const handleExportExcel = () => {
     if (!report) return;
     const filename = exportReportToExcel(report);
-    setActionNotice(`Đã xuất báo cáo Excel thành công: ${filename}`);
+    setActionNotice({
+      type: "success",
+      message: `Đã xuất báo cáo Excel thành công: ${filename}`,
+    });
   };
 
   const handleExportCsv = () => {
     if (!report) return;
     const filename = exportReportToCsv(report);
-    setActionNotice(`Đã xuất file CSV (UTF-8 BOM) thành công: ${filename}`);
+    setActionNotice({
+      type: "success",
+      message: `Đã xuất file CSV (UTF-8 BOM) thành công: ${filename}`,
+    });
   };
 
   const handlePrintPdf = () => {
@@ -83,12 +95,16 @@ export function ReportsPage() {
     setActionNotice(null);
     try {
       const result = await backupSqliteToFolder();
-      setActionNotice(
-        `Đã sao lưu toàn bộ sổ gốc SQLite (${result.totalRows} bản ghi) ra file: ${result.filename}`
-      );
+      setActionNotice({
+        type: "success",
+        message: `Đã sao lưu toàn bộ sổ dữ liệu (${result.totalRows} bản ghi) ra file: ${result.filename}`,
+      });
     } catch (err) {
-      if ((err as Error).name !== "AbortError") {
-        setActionNotice(`Sao lưu thất bại: ${(err as Error).message}`);
+      if ((err as { name?: string })?.name !== "AbortError") {
+        setActionNotice({
+          type: "error",
+          message: `Sao lưu thất bại: ${getErrorMessage(err)}`,
+        });
       }
     } finally {
       setIsBackingUp(false);
@@ -201,9 +217,19 @@ export function ReportsPage() {
       </div>
 
       {actionNotice && (
-        <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-[#15803D] print:hidden">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          <span>{actionNotice}</span>
+        <div
+          className={`flex items-center gap-2 rounded-md border px-4 py-2.5 text-xs font-medium print:hidden ${
+            actionNotice.type === "success"
+              ? "border-emerald-200 bg-emerald-50 text-[#15803D]"
+              : "border-red-200 bg-red-50 text-[#DC2626]"
+          }`}
+        >
+          {actionNotice.type === "success" ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0" />
+          )}
+          <span>{actionNotice.message}</span>
         </div>
       )}
 
@@ -232,7 +258,7 @@ export function ReportsPage() {
           onClick={() =>
             setDrilldown({
               kind: "transactions",
-              title: "Truy ngược nguồn: Tiền thực thu (income)",
+              title: "Truy ngược nguồn: Tiền thực thu",
               subtitle: `Tổng thực thu ${formatVND(kpis.cashCollected)}`,
               records: report.sourceTransactions.filter(
                 (t) => t.type === "income"
@@ -281,7 +307,7 @@ export function ReportsPage() {
             setDrilldown({
               kind: "transactions",
               title: "Truy ngược nguồn: Dòng tiền Thu & Chi",
-              subtitle: "Loại trừ chuyển khoản nội bộ (transfer) & tạm ứng (advance)",
+              subtitle: "Loại trừ chuyển khoản nội bộ & tạm ứng",
               records: report.sourceTransactions.filter(
                 (t) => t.type === "income" || t.type === "expense"
               ),
@@ -323,7 +349,7 @@ export function ReportsPage() {
           onClick={() =>
             setDrilldown({
               kind: "transactions",
-              title: "Truy ngược nguồn: Toàn bộ phiếu Thực chi (expense)",
+              title: "Truy ngược nguồn: Toàn bộ phiếu Thực chi",
               subtitle: `Tổng cộng ${formatVND(kpis.cashDisbursed)}`,
               records: report.sourceTransactions.filter(
                 (t) => t.type === "expense"
@@ -340,7 +366,7 @@ export function ReportsPage() {
               ? "text-[#DC2626]"
               : "text-[#15803D]"
           }
-          subtext="Các đơn trạng thái partial / pending"
+          subtext="Các đơn thu 1 phần hoặc đang ghi nợ"
           onClick={() =>
             setDrilldown({
               kind: "orders",

@@ -17,7 +17,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { CurrencyInput } from "@/components/ui/currency-input";
-import { formatDateVN, formatVND } from "@/lib/format";
+import { formatDateVN, formatVND, getErrorMessage, todayLocalYmd } from "@/lib/format";
 import {
   financeService,
   type StaffAdvanceSummary,
@@ -65,7 +65,7 @@ export function AdvancesTab() {
         amount: Number(reimburseAmount),
         related_person: settling.person.related_person,
         reference_type: settling.direction,
-        tx_date: new Date().toISOString().slice(0, 10),
+        tx_date: todayLocalYmd(),
         note: isShopRepay
           ? `Shop trả lại tiền chi hộ cho ${settling.person.related_person}`
           : `Nhân viên ${settling.person.related_person} nộp hoàn ứng về quỹ`,
@@ -74,6 +74,9 @@ export function AdvancesTab() {
     onSuccess: (tx) => {
       queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
       setFeedback({
         type: "success",
         message:
@@ -84,8 +87,8 @@ export function AdvancesTab() {
       setSettling(null);
       setReimburseAmount("");
     },
-    onError: (err: Error) =>
-      setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   return (

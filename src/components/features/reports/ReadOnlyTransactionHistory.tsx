@@ -42,7 +42,7 @@ const TYPE_META: Record<
     label: "Hoàn ứng",
     badgeClass: "border-sky-200 bg-sky-50 text-sky-700",
     amountClass: "text-sky-700",
-    sign: "-",
+    sign: "",
   },
   transfer: {
     label: "Chuyển nội bộ",
@@ -57,7 +57,10 @@ function subtractDaysIso(anchorDateIso: string, days: number): string {
   if (Number.isNaN(base.getTime())) {
     const fallback = new Date();
     fallback.setDate(fallback.getDate() - Math.max(0, days - 1));
-    return fallback.toISOString().slice(0, 10);
+    const fy = fallback.getFullYear();
+    const fm = String(fallback.getMonth() + 1).padStart(2, "0");
+    const fd = String(fallback.getDate()).padStart(2, "0");
+    return `${fy}-${fm}-${fd}`;
   }
   base.setDate(base.getDate() - Math.max(0, days - 1));
   const y = base.getFullYear();

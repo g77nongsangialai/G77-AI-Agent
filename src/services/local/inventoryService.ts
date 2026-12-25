@@ -7,6 +7,7 @@ import {
   runInTransaction,
 } from "@/db/client";
 import { SEED_IDS } from "@/db/seed";
+import { todayLocalYmd } from "@/lib/format";
 import type {
   Account,
   AuditLog,
@@ -59,7 +60,7 @@ function buildCode(prefix: string): string {
   const now = new Date();
   const yy = String(now.getFullYear()).slice(-2);
   const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const rand = String(Math.floor(100 + Math.random() * 900));
+  const rand = String(Math.floor(10000 + Math.random() * 90000));
   return `${prefix}-${yy}${mm}-${rand}`;
 }
 
@@ -91,13 +92,41 @@ export const inventoryService = {
   async listProductSkus(): Promise<ProductSKU[]> {
     const db = await getSqliteClient();
     if (!db) {
-      return [...getInMemorySeedStore().productSkus].sort(
-        (a, b) => a.weight_kg - b.weight_kg
-      );
+      return getInMemorySeedStore()
+        .productSkus.filter((s) => s.is_active === 1)
+        .sort((a, b) => a.weight_kg - b.weight_kg);
     }
     return db.select<ProductSKU[]>(
       "SELECT * FROM product_skus WHERE is_active = 1 ORDER BY weight_kg ASC, sku_code ASC"
     );
+  },
+
+  async getRiceBatchPaidAmounts(): Promise<Record<UUID, number>> {
+    const db = await getSqliteClient();
+    const map: Record<UUID, number> = {};
+    if (!db) {
+      for (const tx of getInMemorySeedStore().financialTransactions) {
+        if (
+          tx.is_confirmed === 1 &&
+          tx.type === "expense" &&
+          tx.reference_type === "rice_batch" &&
+          tx.reference_id
+        ) {
+          map[tx.reference_id] = (map[tx.reference_id] ?? 0) + tx.amount;
+        }
+      }
+      return map;
+    }
+    const rows = await db.select<Array<{ reference_id: UUID; paid_sum: number }>>(
+      `SELECT reference_id, COALESCE(SUM(amount), 0) as paid_sum
+       FROM financial_transactions
+       WHERE is_confirmed = 1 AND type = 'expense' AND reference_type = 'rice_batch' AND reference_id IS NOT NULL
+       GROUP BY reference_id`
+    );
+    for (const r of rows) {
+      map[r.reference_id] = Number(r.paid_sum ?? 0);
+    }
+    return map;
   },
 
   async listAccounts(): Promise<Account[]> {
@@ -172,6 +201,24 @@ export const inventoryService = {
 
     return runInTransaction(async (db, store) => {
       if (db) {
+        const dupBatch = await db.select<Array<{ id: UUID }>>(
+          "SELECT id FROM rice_batches WHERE batch_code = $1",
+          [batch.batch_code]
+        );
+        if (dupBatch.length > 0) {
+          throw new Error(`Mã lô gạo "${batch.batch_code}" đã tồn tại.`);
+        }
+
+        let acc: Account | undefined;
+        if (effectivePaid > 0 && input.account_id) {
+          const accounts = await db.select<Account[]>(
+            "SELECT * FROM accounts WHERE id = $1",
+            [input.account_id]
+          );
+          acc = accounts[0];
+          if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
+        }
+
         await db.execute(
           `INSERT INTO rice_batches
             (id, batch_code, rice_type, import_date, initial_weight_kg, remaining_weight_kg, cost_per_kg, supplier, payment_status, notes, created_at, updated_at, created_by, sync_status)
@@ -194,14 +241,7 @@ export const inventoryService = {
           ]
         );
 
-        if (effectivePaid > 0 && input.account_id) {
-          const accounts = await db.select<Account[]>(
-            "SELECT * FROM accounts WHERE id = $1",
-            [input.account_id]
-          );
-          const acc = accounts[0];
-          if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
-
+        if (effectivePaid > 0 && acc) {
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance - $1, updated_at = $2 WHERE id = $3",
             [effectivePaid, now, acc.id]
@@ -345,6 +385,8 @@ export const inventoryService = {
 
     const now = nowIsoUtc();
 
+    const txDate = todayLocalYmd();
+
     return runInTransaction(async (db, store) => {
       if (db) {
         const rows = await db.select<PackagingInventory[]>(
@@ -353,6 +395,16 @@ export const inventoryService = {
         );
         const target = rows[0];
         if (!target) throw new Error("Không tìm thấy vật tư bao bì PA/PE.");
+
+        let acc: Account | undefined;
+        if (effectivePaid > 0 && input.account_id) {
+          const accs = await db.select<Account[]>(
+            "SELECT * FROM accounts WHERE id = $1",
+            [input.account_id]
+          );
+          acc = accs[0];
+          if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
+        }
 
         const beforeQty = target.quantity_on_hand;
         const newQty = beforeQty + addedQty;
@@ -365,13 +417,7 @@ export const inventoryService = {
           [newQty, unitCost, supplier, now, target.id]
         );
 
-        if (effectivePaid > 0 && input.account_id) {
-          const accs = await db.select<Account[]>(
-            "SELECT * FROM accounts WHERE id = $1",
-            [input.account_id]
-          );
-          const acc = accs[0];
-          if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
+        if (effectivePaid > 0 && acc) {
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance - $1, updated_at = $2 WHERE id = $3",
             [effectivePaid, now, acc.id]
@@ -388,7 +434,7 @@ export const inventoryService = {
               "Mua túi hút chân không PA/PE & tem nhãn",
               effectivePaid,
               target.id,
-              now.slice(0, 10),
+              txDate,
               input.note?.trim() || `Nhập ${addedQty} túi ${target.sku_code}`,
               now,
               now,
@@ -488,12 +534,21 @@ export const inventoryService = {
     const riceType = input.rice_type.trim();
     const retailPrice = Math.round(Number(input.retail_price));
     const wholesalePrice = Math.round(Number(input.wholesale_price));
-    const minThreshold = Math.round(Number(input.min_threshold ?? 15));
+    const rawMin = input.min_threshold;
+    const minThreshold =
+      rawMin === undefined || rawMin === null || !Number.isFinite(Number(rawMin))
+        ? 15
+        : Math.round(Number(rawMin));
 
     if (!skuCode || !name || !riceType) {
       throw new Error("Vui lòng nhập đầy đủ mã SKU, tên thành phẩm và loại gạo.");
     }
-    if (retailPrice <= 0 || wholesalePrice <= 0) {
+    if (
+      !Number.isFinite(retailPrice) ||
+      !Number.isFinite(wholesalePrice) ||
+      retailPrice <= 0 ||
+      wholesalePrice <= 0
+    ) {
       throw new Error("Giá bán lẻ và giá bán sỉ phải lớn hơn 0.");
     }
 
@@ -517,6 +572,13 @@ export const inventoryService = {
 
     return runInTransaction(async (db, store) => {
       if (db) {
+        const dup = await db.select<Array<{ id: UUID }>>(
+          "SELECT id FROM product_skus WHERE UPPER(sku_code) = $1",
+          [sku.sku_code]
+        );
+        if (dup.length > 0) {
+          throw new Error(`Mã thành phẩm "${sku.sku_code}" đã tồn tại.`);
+        }
         await db.execute(
           `INSERT INTO product_skus
             (id, sku_code, name, rice_type, weight_kg, retail_price, wholesale_price, stock_quantity, min_threshold, is_active, created_at, updated_at, created_by, sync_status)
@@ -560,8 +622,17 @@ export const inventoryService = {
     const initialKg = roundWeightKg(Number(patch.initial_weight_kg));
     const remainingKg = roundWeightKg(Number(patch.remaining_weight_kg));
     const costPerKg = Math.round(Number(patch.cost_per_kg));
-    if (initialKg <= 0 || remainingKg < 0 || remainingKg > initialKg) {
+    if (
+      !Number.isFinite(initialKg) ||
+      !Number.isFinite(remainingKg) ||
+      initialKg <= 0 ||
+      remainingKg < 0 ||
+      remainingKg > initialKg
+    ) {
       throw new Error("Khối lượng còn lại phải từ 0 đến khối lượng nhập ban đầu.");
+    }
+    if (!Number.isFinite(costPerKg) || costPerKg < 0) {
+      throw new Error("Giá vốn nhập mỗi kg không được âm.");
     }
     const now = nowIsoUtc();
 
@@ -671,6 +742,27 @@ export const inventoryService = {
         );
         const existing = rows[0];
         if (!existing) throw new Error("Không tìm thấy lô gạo.");
+
+        const linkedTxs = await db.select<
+          Array<{ id: UUID; account_id: UUID; amount: number }>
+        >(
+          "SELECT id, account_id, amount FROM financial_transactions WHERE reference_type = 'rice_batch' AND reference_id = $1 AND type = 'expense'",
+          [id]
+        );
+        for (const tx of linkedTxs) {
+          await db.execute(
+            "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
+            [tx.amount, now, tx.account_id]
+          );
+          await db.execute(
+            "UPDATE financial_transactions SET adjustment_of_id = NULL WHERE adjustment_of_id = $1",
+            [tx.id]
+          );
+          await db.execute("DELETE FROM financial_transactions WHERE id = $1", [
+            tx.id,
+          ]);
+        }
+
         await db.execute("DELETE FROM rice_batches WHERE id = $1", [id]);
         await db.execute(
           `INSERT INTO audit_log
@@ -679,7 +771,7 @@ export const inventoryService = {
           [
             generateUuid(),
             id,
-            `Xóa lô gạo ${existing.batch_code}`,
+            `Xóa lô gạo ${existing.batch_code} & hoàn lại các phiếu chi liên quan`,
             JSON.stringify(existing),
             now,
             now,
@@ -694,6 +786,30 @@ export const inventoryService = {
       const idx = store.riceBatches.findIndex((b) => b.id === id);
       if (idx === -1) throw new Error("Không tìm thấy lô gạo.");
       const existing = store.riceBatches[idx];
+
+      const linkedTxs = store.financialTransactions.filter(
+        (tx) =>
+          tx.reference_type === "rice_batch" &&
+          tx.reference_id === id &&
+          tx.type === "expense"
+      );
+      const deletedIds = new Set(linkedTxs.map((t) => t.id));
+      for (const tx of linkedTxs) {
+        const acc = store.accounts.find((a) => a.id === tx.account_id);
+        if (acc) {
+          acc.current_balance += tx.amount;
+          acc.updated_at = now;
+        }
+      }
+      for (const tx of store.financialTransactions) {
+        if (tx.adjustment_of_id && deletedIds.has(tx.adjustment_of_id)) {
+          tx.adjustment_of_id = null;
+        }
+      }
+      store.financialTransactions = store.financialTransactions.filter(
+        (tx) => !deletedIds.has(tx.id)
+      );
+
       store.riceBatches.splice(idx, 1);
       store.auditLogs.unshift({
         id: generateUuid(),
@@ -725,7 +841,14 @@ export const inventoryService = {
     const qty = Math.round(Number(patch.quantity_on_hand));
     const min = Math.round(Number(patch.min_threshold));
     const cost = Math.round(Number(patch.unit_cost));
-    if (qty < 0 || min < 0 || cost < 0) {
+    if (
+      !Number.isFinite(qty) ||
+      !Number.isFinite(min) ||
+      !Number.isFinite(cost) ||
+      qty < 0 ||
+      min < 0 ||
+      cost < 0
+    ) {
       throw new Error("Số lượng tồn, ngưỡng cảnh báo và đơn giá không được âm.");
     }
     const now = nowIsoUtc();
@@ -815,6 +938,8 @@ export const inventoryService = {
     id: UUID,
     patch: {
       name: string;
+      rice_type?: string;
+      weight_kg?: BagSizeKg;
       retail_price: number;
       wholesale_price: number;
       stock_quantity: number;
@@ -825,7 +950,16 @@ export const inventoryService = {
     const wholesale = Math.round(Number(patch.wholesale_price));
     const stock = Math.round(Number(patch.stock_quantity));
     const min = Math.round(Number(patch.min_threshold));
-    if (retail <= 0 || wholesale <= 0 || stock < 0 || min < 0) {
+    if (
+      !Number.isFinite(retail) ||
+      !Number.isFinite(wholesale) ||
+      !Number.isFinite(stock) ||
+      !Number.isFinite(min) ||
+      retail <= 0 ||
+      wholesale <= 0 ||
+      stock < 0 ||
+      min < 0
+    ) {
       throw new Error("Giá bán và tồn kho không hợp lệ.");
     }
     const now = nowIsoUtc();
@@ -841,6 +975,8 @@ export const inventoryService = {
         const updated: ProductSKU = {
           ...existing,
           name: patch.name.trim() || existing.name,
+          rice_type: patch.rice_type?.trim() || existing.rice_type,
+          weight_kg: patch.weight_kg ?? existing.weight_kg,
           retail_price: retail,
           wholesale_price: wholesale,
           stock_quantity: stock,
@@ -849,10 +985,12 @@ export const inventoryService = {
         };
         await db.execute(
           `UPDATE product_skus
-           SET name = $1, retail_price = $2, wholesale_price = $3, stock_quantity = $4, min_threshold = $5, updated_at = $6
-           WHERE id = $7`,
+           SET name = $1, rice_type = $2, weight_kg = $3, retail_price = $4, wholesale_price = $5, stock_quantity = $6, min_threshold = $7, updated_at = $8
+           WHERE id = $9`,
           [
             updated.name,
+            updated.rice_type,
+            updated.weight_kg,
             updated.retail_price,
             updated.wholesale_price,
             updated.stock_quantity,
@@ -884,6 +1022,8 @@ export const inventoryService = {
       const updated: ProductSKU = {
         ...existing,
         name: patch.name.trim() || existing.name,
+        rice_type: patch.rice_type?.trim() || existing.rice_type,
+        weight_kg: patch.weight_kg ?? existing.weight_kg,
         retail_price: retail,
         wholesale_price: wholesale,
         stock_quantity: stock,
@@ -923,7 +1063,27 @@ export const inventoryService = {
         if ((usedInOrder[0]?.total ?? 0) > 0 || (usedInPack[0]?.total ?? 0) > 0) {
           throw new Error("Không thể xóa sản phẩm đã có đơn bán hoặc nhật ký đóng gói.");
         }
+        const existing = (
+          await db.select<ProductSKU[]>(
+            "SELECT * FROM product_skus WHERE id = $1",
+            [id]
+          )
+        )[0];
+        if (!existing) throw new Error("Không tìm thấy sản phẩm.");
         await db.execute("DELETE FROM product_skus WHERE id = $1", [id]);
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'product_sku', $2, 'adjust', $3, $4, NULL, $5, $6, 'admin', 'local')`,
+          [
+            generateUuid(),
+            id,
+            `Xóa sản phẩm ${existing.sku_code}`,
+            JSON.stringify(existing),
+            now,
+            now,
+          ]
+        );
         return;
       }
 

@@ -75,8 +75,8 @@ function derivePaymentStatus(
   totalAmount: number,
   paidAmount: number
 ): OrderPaymentStatus {
+  if (totalAmount <= 0 || paidAmount >= totalAmount) return "paid";
   if (paidAmount <= 0) return "pending";
-  if (paidAmount >= totalAmount) return "paid";
   return "partial";
 }
 
@@ -291,25 +291,41 @@ export const orderService = {
         const customer = custRows[0];
         if (!customer) throw new Error("Khách hàng không tồn tại.");
 
-        // 1. Kiểm tra & trừ tồn kho thành phẩm
+        // 0. Kiểm tra trước tài khoản nhận tiền và toàn bộ tồn kho thành phẩm trước khi ghi bất kỳ bảng nào
+        if (paidAmount > 0) {
+          if (!input.account_id) {
+            throw new Error("Vui lòng chọn tài khoản nhận tiền.");
+          }
+          const accRows = await db.select<Account[]>(
+            "SELECT * FROM accounts WHERE id = $1",
+            [input.account_id]
+          );
+          if (!accRows[0]) throw new Error("Tài khoản nhận tiền không tồn tại.");
+        }
+
+        const verifiedSkus: Array<{ sku: ProductSKU; neededQty: number }> = [];
         for (const [skuId, neededQty] of requiredBySku.entries()) {
           const skuRows = await db.select<ProductSKU[]>(
             "SELECT * FROM product_skus WHERE id = $1",
             [skuId]
           );
           const sku = skuRows[0];
-          if (!sku) throw new Error("Thành phẩm SKU không tồn tại.");
+          if (!sku) throw new Error("Thành phẩm không tồn tại.");
           if (sku.stock_quantity < neededQty) {
             throw new Error(
               `Không đủ tồn kho thành phẩm ${sku.sku_code}: còn ${sku.stock_quantity} túi, cần xuất ${neededQty} túi.`
             );
           }
+          verifiedSkus.push({ sku, neededQty });
+        }
 
+        // 1. Trừ tồn kho thành phẩm sau khi đã xác thực đủ hết
+        for (const { sku, neededQty } of verifiedSkus) {
           const upd = await db.execute(
             `UPDATE product_skus
              SET stock_quantity = stock_quantity - $1, updated_at = $2
-             WHERE id = $3 AND stock_quantity >= $1`,
-            [neededQty, now, sku.id]
+             WHERE id = $3 AND stock_quantity >= $4`,
+            [neededQty, now, sku.id, neededQty]
           );
           if (upd.rowsAffected === 0) {
             throw new Error(`Xuất kho ${sku.sku_code} thất bại do tồn kho không đủ.`);
@@ -533,6 +549,9 @@ export const orderService = {
     if (!Number.isFinite(payAmount) || payAmount <= 0) {
       throw new Error("Số tiền thu nợ phải lớn hơn 0.");
     }
+    if (!input.account_id) {
+      throw new Error("Vui lòng chọn tài khoản nhận tiền.");
+    }
 
     const now = nowIsoUtc();
 
@@ -549,9 +568,31 @@ export const orderService = {
         }
         if (payAmount > order.debt_amount) {
           throw new Error(
-            `Số tiền thu (${payAmount}đ) vượt quá công nợ còn lại (${order.debt_amount}đ).`
+            `Số tiền thu (${payAmount.toLocaleString("vi-VN")}đ) vượt quá công nợ còn lại (${order.debt_amount.toLocaleString("vi-VN")}đ).`
           );
         }
+
+        const accRows = await db.select<Account[]>(
+          "SELECT * FROM accounts WHERE id = $1",
+          [input.account_id]
+        );
+        if (!accRows[0]) {
+          throw new Error("Tài khoản nhận tiền không tồn tại.");
+        }
+
+        const custRows = await db.select<Customer[]>(
+          "SELECT * FROM customers WHERE id = $1",
+          [order.customer_id]
+        );
+        const customer = custRows[0];
+        const categoryId =
+          customer?.customer_type === "retail"
+            ? SEED_IDS.CAT_SALE_RETAIL
+            : SEED_IDS.CAT_SALE_WHOLESALE;
+        const categoryName =
+          customer?.customer_type === "retail"
+            ? "Thu tiền bán lẻ gạo sát dối"
+            : "Thu công nợ / đơn đại lý sỉ";
 
         const nextPaid = order.paid_amount + payAmount;
         const nextDebt = order.debt_amount - payAmount;
@@ -579,12 +620,13 @@ export const orderService = {
         await db.execute(
           `INSERT INTO financial_transactions
             (id, tx_code, type, account_id, to_account_id, category_id, category, amount, related_person, reference_type, reference_id, tx_date, is_confirmed, adjustment_of_id, note, created_at, updated_at, created_by, sync_status)
-           VALUES ($1, $2, 'income', $3, NULL, $4, 'Thu công nợ / đơn đại lý sỉ', $5, NULL, 'order', $6, $7, 1, NULL, $8, $9, $10, 'admin', 'local')`,
+           VALUES ($1, $2, 'income', $3, NULL, $4, $5, $6, NULL, 'order', $7, $8, 1, NULL, $9, $10, $11, 'admin', 'local')`,
           [
             generateUuid(),
             buildCode("PT"),
             input.account_id,
-            SEED_IDS.CAT_SALE_WHOLESALE,
+            categoryId,
+            categoryName,
             payAmount,
             order.id,
             input.tx_date,
@@ -660,14 +702,23 @@ export const orderService = {
       acc.current_balance += payAmount;
       acc.updated_at = now;
 
+      const memCategoryId =
+        customer?.customer_type === "retail"
+          ? SEED_IDS.CAT_SALE_RETAIL
+          : SEED_IDS.CAT_SALE_WHOLESALE;
+      const memCategoryName =
+        customer?.customer_type === "retail"
+          ? "Thu tiền bán lẻ gạo sát dối"
+          : "Thu công nợ / đơn đại lý sỉ";
+
       store.financialTransactions.unshift({
         id: generateUuid(),
         tx_code: buildCode("PT"),
         type: "income",
         account_id: acc.id,
         to_account_id: null,
-        category_id: SEED_IDS.CAT_SALE_WHOLESALE,
-        category: "Thu công nợ / đơn đại lý sỉ",
+        category_id: memCategoryId,
+        category: memCategoryName,
         amount: payAmount,
         related_person: null,
         reference_type: "order",
@@ -710,15 +761,47 @@ export const orderService = {
     const now = nowIsoUtc();
     await runInTransaction(async (db, store) => {
       if (db) {
+        const existing = (
+          await db.select<Order[]>("SELECT * FROM orders WHERE id = $1", [orderId])
+        )[0];
+        if (!existing) throw new Error("Không tìm thấy đơn hàng.");
         await db.execute(
           "UPDATE orders SET delivery_status = $1, updated_at = $2 WHERE id = $3",
           [nextStatus, now, orderId]
         );
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'order', $2, 'status_change', $3, $4, $5, $6, $7, 'admin', 'local')`,
+          [
+            generateUuid(),
+            orderId,
+            `Đổi trạng thái giao đơn ${existing.order_code}: ${existing.delivery_status} → ${nextStatus}`,
+            JSON.stringify({ delivery_status: existing.delivery_status }),
+            JSON.stringify({ delivery_status: nextStatus }),
+            now,
+            now,
+          ]
+        );
       } else {
         const ord = store.orders.find((o) => o.id === orderId);
         if (!ord) throw new Error("Không tìm thấy đơn hàng.");
+        const prev = ord.delivery_status;
         ord.delivery_status = nextStatus;
         ord.updated_at = now;
+        store.auditLogs.unshift({
+          id: generateUuid(),
+          entity_type: "order",
+          entity_id: orderId,
+          action: "status_change",
+          reason: `Đổi trạng thái giao đơn ${ord.order_code}: ${prev} → ${nextStatus}`,
+          before_snapshot: JSON.stringify({ delivery_status: prev }),
+          after_snapshot: JSON.stringify({ delivery_status: nextStatus }),
+          created_at: now,
+          updated_at: now,
+          created_by: "admin",
+          sync_status: "local",
+        });
       }
     });
   },
@@ -849,6 +932,15 @@ export const orderService = {
         await db.execute("DELETE FROM order_items WHERE order_id = $1", [orderId]);
         await db.execute("DELETE FROM orders WHERE id = $1", [orderId]);
 
+        const remDebtRow = await db.select<Array<{ total_debt: number | null }>>(
+          "SELECT COALESCE(SUM(debt_amount), 0) as total_debt FROM orders WHERE customer_id = $1 AND delivery_status != 'cancelled'",
+          [order.customer_id]
+        );
+        await db.execute(
+          "UPDATE customers SET receivable_balance = $1, updated_at = $2 WHERE id = $3",
+          [Math.round(Number(remDebtRow[0]?.total_debt ?? 0)), now, order.customer_id]
+        );
+
         await db.execute(
           `INSERT INTO audit_log
             (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
@@ -891,8 +983,12 @@ export const orderService = {
       }
 
       const linkedTxs = store.financialTransactions.filter(
-        (tx) => tx.reference_type === "order" && tx.reference_id === orderId
+        (tx) =>
+          tx.reference_type === "order" &&
+          tx.reference_id === orderId &&
+          tx.type === "income"
       );
+      const deletedTxIds = new Set(linkedTxs.map((t) => t.id));
       for (const tx of linkedTxs) {
         const acc = store.accounts.find((a) => a.id === tx.account_id);
         if (acc) {
@@ -900,11 +996,26 @@ export const orderService = {
           acc.updated_at = now;
         }
       }
+      for (const tx of store.financialTransactions) {
+        if (tx.adjustment_of_id && deletedTxIds.has(tx.adjustment_of_id)) {
+          tx.adjustment_of_id = null;
+        }
+      }
       store.financialTransactions = store.financialTransactions.filter(
-        (tx) => !(tx.reference_type === "order" && tx.reference_id === orderId)
+        (tx) => !deletedTxIds.has(tx.id)
       );
 
       store.orders.splice(ordIdx, 1);
+
+      const cust = store.customers.find((c) => c.id === order.customer_id);
+      if (cust) {
+        cust.receivable_balance = store.orders
+          .filter(
+            (o) => o.customer_id === cust.id && o.delivery_status !== "cancelled"
+          )
+          .reduce((sum, o) => sum + o.debt_amount, 0);
+        cust.updated_at = now;
+      }
 
       store.auditLogs.unshift({
         id: generateUuid(),
@@ -993,7 +1104,27 @@ export const orderService = {
         if ((used[0]?.total ?? 0) > 0) {
           throw new Error("Không thể xóa khách hàng đã có đơn hàng trong hệ thống.");
         }
+        const existing = (
+          await db.select<Customer[]>(
+            "SELECT * FROM customers WHERE id = $1",
+            [id]
+          )
+        )[0];
+        if (!existing) throw new Error("Không tìm thấy khách hàng.");
         await db.execute("DELETE FROM customers WHERE id = $1", [id]);
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'customer', $2, 'adjust', $3, $4, NULL, $5, $6, 'admin', 'local')`,
+          [
+            generateUuid(),
+            id,
+            `Xóa khách hàng ${existing.customer_code} — ${existing.name}`,
+            JSON.stringify(existing),
+            now,
+            now,
+          ]
+        );
         return;
       }
 

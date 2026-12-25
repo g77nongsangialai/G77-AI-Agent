@@ -22,7 +22,8 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatVND } from "@/lib/format";
+import { SEED_IDS } from "@/db/seed";
+import { formatVND, getErrorMessage } from "@/lib/format";
 import { financeService } from "@/services/local/financeService";
 import type { Account, AccountType, CategoryFlowType } from "@/types/domain";
 
@@ -31,6 +32,14 @@ const ACCOUNT_TYPE_LABEL: Record<AccountType, string> = {
   bank: "Ngân hàng",
   ewallet: "Ví điện tử",
 };
+
+const FLOW_TYPE_LABEL: Record<CategoryFlowType, string> = {
+  income: "Khoản thu",
+  expense: "Khoản chi",
+  internal: "Nội bộ",
+};
+
+const BUILTIN_CAT_IDS = new Set<string>(Object.values(SEED_IDS));
 
 export function AccountsCategoriesTab() {
   const queryClient = useQueryClient();
@@ -77,7 +86,8 @@ export function AccountsCategoriesTab() {
         message: `Đã cập nhật tài khoản ${updated.code} — ${updated.name}.`,
       });
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const deleteAccMutation = useMutation({
@@ -92,9 +102,9 @@ export function AccountsCategoriesTab() {
         message: "Đã xóa tài khoản khỏi hệ thống và ghi nhật ký kiểm toán.",
       });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setDeletingAccount(null);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -135,7 +145,8 @@ export function AccountsCategoriesTab() {
       setAccNumber("");
       setOpeningBalance("0");
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const createCatMutation = useMutation({
@@ -156,7 +167,21 @@ export function AccountsCategoriesTab() {
       setCatName("");
       setCatDesc("");
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
+  });
+
+  const deleteCatMutation = useMutation({
+    mutationFn: (id: string) => financeService.deleteCategory(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["finance", "categories"] });
+      setFeedback({
+        type: "success",
+        message: "Đã xóa danh mục thu chi.",
+      });
+    },
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const handleCreateAcc = (e: FormEvent) => {
@@ -241,7 +266,13 @@ export function AccountsCategoriesTab() {
                     <td className="px-5 py-3.5 text-right text-slate-600 tabular-nums">
                       {formatVND(acc.opening_balance)}
                     </td>
-                    <td className="px-5 py-3.5 text-right font-bold text-[#15803D] tabular-nums">
+                    <td
+                      className={`px-5 py-3.5 text-right font-bold tabular-nums ${
+                        acc.current_balance < 0
+                          ? "text-[#DC2626]"
+                          : "text-[#15803D]"
+                      }`}
+                    >
                       {formatVND(acc.current_balance)}
                     </td>
                     <td className="px-5 py-3.5 text-right">
@@ -398,6 +429,24 @@ export function AccountsCategoriesTab() {
                 />
               </div>
             </div>
+            <div className="flex items-center justify-between rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5">
+              <span className="text-sm font-medium text-slate-700">
+                Trạng thái hoạt động
+              </span>
+              <select
+                value={editingAccount.is_active}
+                onChange={(e) =>
+                  setEditingAccount({
+                    ...editingAccount,
+                    is_active: Number(e.target.value),
+                  })
+                }
+                className="flex h-8 rounded-md border border-[#E2E8F0] bg-white px-2.5 text-xs font-semibold"
+              >
+                <option value={1}>Đang sử dụng</option>
+                <option value={0}>Tạm ngưng</option>
+              </select>
+            </div>
           </div>
         )}
       </SideDrawer>
@@ -428,13 +477,12 @@ export function AccountsCategoriesTab() {
               <Input
                 value={accCode}
                 onChange={(e) => setAccCode(e.target.value)}
-                placeholder="Mã TK (VD: BANK-MB)"
-                required
+                placeholder="Mã ngân hàng/quỹ (VD: TECHCOMBANK, OCB)"
               />
               <Input
                 value={accName}
                 onChange={(e) => setAccName(e.target.value)}
-                placeholder="Tên tài khoản (VD: MBBank — G77)"
+                placeholder="Chủ tài khoản / Tên quỹ (VD: NGUYEN LE THAI BAO) *"
                 required
               />
               <select
@@ -501,9 +549,9 @@ export function AccountsCategoriesTab() {
               onChange={(e) => setFlowType(e.target.value as CategoryFlowType)}
               className="md:col-span-2 flex h-9 rounded-md border border-[#E2E8F0] bg-white px-2 text-xs"
             >
-              <option value="expense">Chi (`expense`)</option>
-              <option value="income">Thu (`income`)</option>
-              <option value="internal">Nội bộ (`internal`)</option>
+              <option value="expense">Khoản chi</option>
+              <option value="income">Khoản thu</option>
+              <option value="internal">Nội bộ</option>
             </select>
             <Input
               value={catDesc}
@@ -533,17 +581,29 @@ export function AccountsCategoriesTab() {
                     {cat.code} • {cat.description || "—"}
                   </div>
                 </div>
-                <Badge
-                  variant={
-                    cat.flow_type === "income"
-                      ? "default"
-                      : cat.flow_type === "expense"
-                        ? "danger"
-                        : "secondary"
-                  }
-                >
-                  {cat.flow_type}
-                </Badge>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Badge
+                    variant={
+                      cat.flow_type === "income"
+                        ? "default"
+                        : cat.flow_type === "expense"
+                          ? "danger"
+                          : "secondary"
+                    }
+                  >
+                    {FLOW_TYPE_LABEL[cat.flow_type]}
+                  </Badge>
+                  {!BUILTIN_CAT_IDS.has(cat.id) && (
+                    <button
+                      type="button"
+                      onClick={() => deleteCatMutation.mutate(cat.id)}
+                      className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-[#DC2626]"
+                      title="Xóa danh mục tùy chỉnh"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

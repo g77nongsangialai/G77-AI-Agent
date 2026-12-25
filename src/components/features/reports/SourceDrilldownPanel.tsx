@@ -10,7 +10,15 @@ import {
 } from "@/components/ui/card";
 import { formatVND } from "@/lib/format";
 import type { OrderSourceRecord } from "@/services/local/analyticsService";
-import type { FinancialTransaction } from "@/types/domain";
+import type { FinancialTransaction, FinancialTxType } from "@/types/domain";
+
+const TX_TYPE_LABELS: Record<FinancialTxType, string> = {
+  income: "Thực thu",
+  expense: "Thực chi",
+  transfer: "Chuyển nội bộ",
+  advance: "Chi hộ / Tạm ứng",
+  reimbursement: "Hoàn ứng",
+};
 
 export type DrilldownSelection =
   | {
@@ -157,7 +165,7 @@ export function SourceDrilldownPanel({
                             : "secondary"
                       }
                     >
-                      {tx.type}
+                      {TX_TYPE_LABELS[tx.type] ?? tx.type}
                     </Badge>
                   </td>
                   <td className="px-4 py-2.5 text-slate-700">

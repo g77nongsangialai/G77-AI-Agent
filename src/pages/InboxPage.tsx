@@ -12,7 +12,7 @@ import { InboxReviewCard } from "@/components/features/inbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { formatVND } from "@/lib/format";
+import { formatVND, getErrorMessage } from "@/lib/format";
 import {
   inboxService,
   type ApprovePendingEntryInput,
@@ -50,16 +50,18 @@ export function InboxPage({ onOpenStandaloneMode }: InboxPageProps) {
       inboxService.approveAndImportEntry(payload),
     onSuccess: (tx) => {
       queryClient.invalidateQueries({ queryKey: ["cloud-inbox"] });
+      queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
       queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
       setFeedback({
         type: "success",
-        message: `Đã duyệt & ghi sổ gốc thành công mã ${tx.tx_code} (${formatVND(tx.amount)}) kèm audit_log và đánh dấu 'imported' trên Cloud Inbox.`,
+        message: `Đã duyệt & ghi sổ thành công phiếu ${tx.tx_code} (${formatVND(tx.amount)}).`,
       });
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -67,13 +69,14 @@ export function InboxPage({ onOpenStandaloneMode }: InboxPageProps) {
     mutationFn: (entryId: string) => inboxService.rejectEntry(entryId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["cloud-inbox"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
       setFeedback({
         type: "success",
-        message: "Đã từ chối bản ghi và cập nhật trạng thái 'rejected' (không ảnh hưởng sổ gốc).",
+        message: "Đã từ chối bản ghi từ xa (không ảnh hưởng sổ gốc).",
       });
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 

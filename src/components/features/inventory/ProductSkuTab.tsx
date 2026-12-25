@@ -14,7 +14,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatCount, formatVND } from "@/lib/format";
+import { formatCount, formatVND, getErrorMessage } from "@/lib/format";
 import { inventoryService } from "@/services/local";
 import type { BagSizeKg, ProductSKU } from "@/types/domain";
 
@@ -38,6 +38,8 @@ export function ProductSkuTab() {
     mutationFn: (sku: ProductSKU) =>
       inventoryService.updateProductSku(sku.id, {
         name: sku.name,
+        rice_type: sku.rice_type,
+        weight_kg: sku.weight_kg,
         retail_price: sku.retail_price,
         wholesale_price: sku.wholesale_price,
         stock_quantity: sku.stock_quantity,
@@ -46,13 +48,16 @@ export function ProductSkuTab() {
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
       setEditingSku(null);
       setFeedback({
         type: "success",
         message: `Đã cập nhật thành phẩm ${updated.sku_code}.`,
       });
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const deleteSkuMutation = useMutation({
@@ -60,12 +65,14 @@ export function ProductSkuTab() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
       setDeletingSku(null);
       setFeedback({ type: "success", message: "Đã xóa sản phẩm thành phẩm." });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setDeletingSku(null);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -83,20 +90,25 @@ export function ProductSkuTab() {
         weight_kg: weightKg,
         retail_price: Number(retailPrice),
         wholesale_price: Number(wholesalePrice),
-        min_threshold: Number(minThreshold),
+        min_threshold: minThreshold.trim() ? Number(minThreshold) : undefined,
       }),
     onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setFeedback({
         type: "success",
         message: `Đã tạo thành phẩm ${created.sku_code}. Hãy thực hiện Đóng gói để tăng tồn kho.`,
       });
       setSkuCode("");
       setName("");
+      setRiceType("");
+      setRetailPrice("");
+      setWholesalePrice("");
+      setMinThreshold("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -241,6 +253,34 @@ export function ProductSkuTab() {
                   setEditingSku({ ...editingSku, name: e.target.value })
                 }
               />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-slate-700">Loại gạo</label>
+                <Input
+                  value={editingSku.rice_type}
+                  onChange={(e) =>
+                    setEditingSku({ ...editingSku, rice_type: e.target.value })
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-slate-700">Quy cách túi</label>
+                <select
+                  value={editingSku.weight_kg}
+                  onChange={(e) =>
+                    setEditingSku({
+                      ...editingSku,
+                      weight_kg: Number(e.target.value) as BagSizeKg,
+                    })
+                  }
+                  className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
+                >
+                  <option value={1}>Túi 1kg</option>
+                  <option value={2}>Túi 2kg</option>
+                  <option value={5}>Túi 5kg</option>
+                </select>
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">

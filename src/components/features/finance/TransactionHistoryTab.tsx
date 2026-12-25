@@ -21,7 +21,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatDateTimeVN, formatVND } from "@/lib/format";
+import { formatDateTimeVN, formatVND, getErrorMessage } from "@/lib/format";
 import { financeService } from "@/services/local/financeService";
 import type { FinancialTransaction, FinancialTxType } from "@/types/domain";
 
@@ -86,6 +86,7 @@ export function TransactionHistoryTab() {
         category: tx.category,
         amount: tx.amount,
         related_person: tx.related_person,
+        reference_type: tx.reference_type,
         tx_date: tx.tx_date,
         note: tx.note,
       }),
@@ -95,6 +96,7 @@ export function TransactionHistoryTab() {
       queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
       queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
       setConfirmSaveOpen(false);
       setEditingTx(null);
       setFeedback({
@@ -102,9 +104,9 @@ export function TransactionHistoryTab() {
         message: `Đã cập nhật phiếu ${updated.tx_code} và tự động tính lại số dư quỹ.`,
       });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setConfirmSaveOpen(false);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -116,15 +118,16 @@ export function TransactionHistoryTab() {
       queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
       queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["orders"] });
       setDeletingTx(null);
       setFeedback({
         type: "success",
         message: "Đã xóa giao dịch, ghi nhật ký kiểm toán và tự động tính lại số dư tài khoản.",
       });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setDeletingTx(null);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -324,7 +327,9 @@ export function TransactionHistoryTab() {
                       ? "Chỉnh sửa / Xóa"
                       : log.action === "import_inbox"
                         ? "Duyệt từ xa"
-                        : "Ghi mới"}
+                        : log.action === "status_change"
+                          ? "Cập nhật trạng thái"
+                          : "Ghi mới"}
                   </Badge>
                   <p className="mt-1 text-slate-700">{log.reason}</p>
                 </div>
@@ -368,20 +373,73 @@ export function TransactionHistoryTab() {
               <div className="space-y-1.5">
                 <label className="text-sm font-medium text-slate-700">Loại giao dịch</label>
                 <select
-                  value={editingTx.type}
-                  onChange={(e) =>
-                    setEditingTx({
-                      ...editingTx,
-                      type: e.target.value as FinancialTxType,
-                    })
+                  value={
+                    editingTx.type === "advance" &&
+                    editingTx.reference_type === "staff_paid_for_shop"
+                      ? "staff_paid_for_shop"
+                      : editingTx.type === "reimbursement" &&
+                          editingTx.reference_type === "shop_repay_staff"
+                        ? "shop_repay_staff"
+                        : editingTx.type
                   }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === "staff_paid_for_shop") {
+                      setEditingTx({
+                        ...editingTx,
+                        type: "advance",
+                        reference_type: "staff_paid_for_shop",
+                      });
+                    } else if (val === "shop_repay_staff") {
+                      setEditingTx({
+                        ...editingTx,
+                        type: "reimbursement",
+                        reference_type: "shop_repay_staff",
+                      });
+                    } else if (val === "advance") {
+                      setEditingTx({
+                        ...editingTx,
+                        type: "advance",
+                        reference_type: "shop_advance_staff",
+                      });
+                    } else if (val === "reimbursement") {
+                      setEditingTx({
+                        ...editingTx,
+                        type: "reimbursement",
+                        reference_type: "staff_return_shop",
+                      });
+                    } else if (val === "transfer") {
+                      const defaultDest =
+                        editingTx.to_account_id &&
+                        editingTx.to_account_id !== editingTx.account_id
+                          ? editingTx.to_account_id
+                          : accounts.find((a) => a.id !== editingTx.account_id)
+                              ?.id ?? null;
+                      setEditingTx({
+                        ...editingTx,
+                        type: "transfer",
+                        to_account_id: defaultDest,
+                      });
+                    } else {
+                      setEditingTx({
+                        ...editingTx,
+                        type: val as FinancialTxType,
+                      });
+                    }
+                  }}
                   className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
                 >
                   <option value="income">Thực thu</option>
                   <option value="expense">Thực chi</option>
+                  <option value="staff_paid_for_shop">
+                    Nhân viên chi hộ (Shop nợ NV)
+                  </option>
+                  <option value="shop_repay_staff">
+                    Shop trả lại tiền chi hộ cho NV
+                  </option>
+                  <option value="advance">Nhân viên ứng tiền quỹ</option>
+                  <option value="reimbursement">Nhân viên nộp hoàn ứng</option>
                   <option value="transfer">Chuyển nội bộ</option>
-                  <option value="advance">Tạm ứng</option>
-                  <option value="reimbursement">Hoàn ứng</option>
                 </select>
               </div>
               <div className="space-y-1.5">
@@ -411,9 +469,19 @@ export function TransactionHistoryTab() {
               <label className="text-sm font-medium text-slate-700">Tài khoản</label>
               <select
                 value={editingTx.account_id}
-                onChange={(e) =>
-                  setEditingTx({ ...editingTx, account_id: e.target.value })
-                }
+                onChange={(e) => {
+                  const nextAccId = e.target.value;
+                  const nextDest =
+                    editingTx.type === "transfer" &&
+                    editingTx.to_account_id === nextAccId
+                      ? accounts.find((a) => a.id !== nextAccId)?.id ?? null
+                      : editingTx.to_account_id;
+                  setEditingTx({
+                    ...editingTx,
+                    account_id: nextAccId,
+                    to_account_id: nextDest,
+                  });
+                }}
                 className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
               >
                 {accounts.map((acc) => (

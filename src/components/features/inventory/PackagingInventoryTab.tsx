@@ -13,7 +13,7 @@ import {
 import { SideDrawer } from "@/components/ui/drawer";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatCount, formatVND } from "@/lib/format";
+import { formatCount, formatVND, getErrorMessage } from "@/lib/format";
 import { inventoryService } from "@/services/local";
 import type { BatchPaymentStatus, PackagingInventory } from "@/types/domain";
 
@@ -45,13 +45,16 @@ export function PackagingInventoryTab() {
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
       setEditingBag(null);
       setFeedback({
         type: "success",
         message: `Đã cập nhật vật tư ${updated.sku_code} và lưu lịch sử kiểm toán.`,
       });
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const { data: bags = [] } = useQuery({
@@ -81,15 +84,19 @@ export function PackagingInventoryTab() {
       }),
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setFeedback({
         type: "success",
         message: `Đã nhập thêm túi ${updated.sku_code}. Tồn kho hiện tại: ${formatCount(updated.quantity_on_hand, "túi")}.`,
       });
+      setAddedQuantity("");
       setNote("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 

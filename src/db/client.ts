@@ -1,4 +1,5 @@
 import Database from "@tauri-apps/plugin-sql";
+import { getErrorMessage } from "@/lib/format";
 import { DB_FILE_URI } from "./schema";
 import { SEED_DATA, type SeedDataset } from "./seed";
 
@@ -31,6 +32,29 @@ export function isTauriRuntime(): boolean {
  * Khi chạy preview trên trình duyệt thường (chưa có Rust runtime), trả về null
  * để lớp Repository trong `src/services/local/` tự động đọc/ghi qua in-memory store.
  */
+function wrapDatabaseErrors(db: Database): Database {
+  const rawExecute = db.execute.bind(db);
+  const rawSelect = db.select.bind(db);
+
+  db.execute = (async (query: string, bindValues?: unknown[]) => {
+    try {
+      return await rawExecute(query, bindValues);
+    } catch (err) {
+      throw new Error(getErrorMessage(err));
+    }
+  }) as typeof db.execute;
+
+  db.select = (async <T>(query: string, bindValues?: unknown[]) => {
+    try {
+      return await rawSelect<T>(query, bindValues);
+    } catch (err) {
+      throw new Error(getErrorMessage(err));
+    }
+  }) as typeof db.select;
+
+  return db;
+}
+
 export async function getSqliteClient(): Promise<Database | null> {
   if (!isTauriRuntime()) {
     return null;
@@ -42,7 +66,8 @@ export async function getSqliteClient(): Promise<Database | null> {
 
   if (!sqliteInitPromise) {
     sqliteInitPromise = (async () => {
-      const db = await Database.load(DB_FILE_URI);
+      const rawDb = await Database.load(DB_FILE_URI);
+      const db = wrapDatabaseErrors(rawDb);
       try {
         await db.execute("PRAGMA busy_timeout = 5000");
         await db.execute("PRAGMA foreign_keys = ON");
@@ -54,7 +79,7 @@ export async function getSqliteClient(): Promise<Database | null> {
       return db;
     })().catch((err) => {
       sqliteInitPromise = null;
-      throw err;
+      throw new Error(getErrorMessage(err));
     });
   }
 
@@ -178,7 +203,11 @@ export async function runInTransaction<T>(
     const db = await getSqliteClient();
 
     if (db) {
-      return operation(db, getInMemorySeedStore());
+      try {
+        return await operation(db, getInMemorySeedStore());
+      } catch (error) {
+        throw error instanceof Error ? error : new Error(getErrorMessage(error));
+      }
     }
 
     const currentStore = getInMemorySeedStore();
@@ -189,7 +218,7 @@ export async function runInTransaction<T>(
       return result;
     } catch (error) {
       memoryStore = snapshot;
-      throw error;
+      throw error instanceof Error ? error : new Error(getErrorMessage(error));
     }
   };
 

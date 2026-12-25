@@ -1,3 +1,4 @@
+import { todayLocalYmd } from "@/lib/format";
 import { analyticsService, resolveDateRange } from "@/services/local/analyticsService";
 import { dashboardService } from "@/services/local/dashboardService";
 import { financeService } from "@/services/local/financeService";
@@ -15,10 +16,10 @@ const LOCAL_SNAPSHOT_CACHE_KEY = "g77_latest_dashboard_snapshot";
 export const snapshotService = {
   async buildCurrentSnapshot(): Promise<DashboardSnapshot> {
     const now = new Date();
-    const isoDate = now.toISOString().slice(0, 10);
+    const isoDate = todayLocalYmd(now);
     const ninetyDaysAgo = new Date(now);
     ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
-    const fromDate90d = ninetyDaysAgo.toISOString().slice(0, 10);
+    const fromDate90d = todayLocalYmd(ninetyDaysAgo);
 
     const [overview, analytics, transactions, accounts] = await Promise.all([
       dashboardService.getOverviewSummary(),

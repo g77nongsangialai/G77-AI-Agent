@@ -14,7 +14,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatKg, formatVND } from "@/lib/format";
+import { formatKg, formatVND, getErrorMessage, todayLocalYmd } from "@/lib/format";
 import { inventoryService } from "@/services/local";
 import type { BatchPaymentStatus, RiceBatch } from "@/types/domain";
 
@@ -22,9 +22,7 @@ export function RiceBatchTab() {
   const queryClient = useQueryClient();
   const [riceType, setRiceType] = useState("");
   const [supplier, setSupplier] = useState("");
-  const [importDate, setImportDate] = useState(
-    new Date().toISOString().slice(0, 10)
-  );
+  const [importDate, setImportDate] = useState(todayLocalYmd());
   const [initialWeightKg, setInitialWeightKg] = useState("");
   const [costPerKg, setCostPerKg] = useState("");
   const [paymentStatus, setPaymentStatus] =
@@ -52,7 +50,7 @@ export function RiceBatchTab() {
         batch_id: payingBatch.id,
         amount: Number(payDebtAmount),
         account_id: payDebtAccountId || accounts[0]?.id || "",
-        tx_date: new Date().toISOString().slice(0, 10),
+        tx_date: todayLocalYmd(),
         mark_as_paid: markFullyPaid,
       });
     },
@@ -60,6 +58,7 @@ export function RiceBatchTab() {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
       queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setPayingBatch(null);
       setPayDebtAmount("");
@@ -68,7 +67,8 @@ export function RiceBatchTab() {
         message: `Đã ghi nhận trả nợ NCC cho lô ${updated.batch_code} và tự động sinh phiếu chi.`,
       });
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const updateMutation = useMutation({
@@ -86,32 +86,43 @@ export function RiceBatchTab() {
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
       setEditingBatch(null);
       setFeedback({
         type: "success",
         message: `Đã cập nhật lô gạo ${updated.batch_code} và lưu lịch sử kiểm toán.`,
       });
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => inventoryService.deleteRiceBatch(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setDeletingBatch(null);
       setFeedback({ type: "success", message: "Đã xóa lô gạo khỏi kho." });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setDeletingBatch(null);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
   const { data: batches = [] } = useQuery({
     queryKey: ["inventory", "rice-batches"],
     queryFn: () => inventoryService.listRiceBatches(),
+  });
+
+  const { data: batchPaidMap = {} } = useQuery({
+    queryKey: ["inventory", "rice-batches-paid"],
+    queryFn: () => inventoryService.getRiceBatchPaidAmounts(),
   });
 
   const { data: accounts = [] } = useQuery({
@@ -140,7 +151,10 @@ export function RiceBatchTab() {
       }),
     onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setFeedback({
         type: "success",
         message:
@@ -148,11 +162,15 @@ export function RiceBatchTab() {
             ? `Đã nhập lô ${created.batch_code} (${formatKg(created.initial_weight_kg)}). Ghi nợ NCC — không trừ tiền mặt/ngân hàng.`
             : `Đã nhập lô ${created.batch_code} (${formatKg(created.initial_weight_kg)}) và ghi nhận phiếu chi tương ứng.`,
       });
+      setRiceType("");
+      setSupplier("");
+      setInitialWeightKg("");
+      setCostPerKg("");
       setNotes("");
       setPaidAmount("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -556,10 +574,18 @@ export function RiceBatchTab() {
                             size="sm"
                             variant="outline"
                             onClick={() => {
+                              const totalBatchVal = Math.round(
+                                b.initial_weight_kg * b.cost_per_kg
+                              );
+                              const alreadyPaid = batchPaidMap[b.id] ?? 0;
+                              const remainingDebt = Math.max(
+                                0,
+                                totalBatchVal - alreadyPaid
+                              );
                               setPayingBatch(b);
                               setPayDebtAmount(
                                 String(
-                                  Math.round(b.initial_weight_kg * b.cost_per_kg)
+                                  remainingDebt > 0 ? remainingDebt : totalBatchVal
                                 )
                               );
                               setMarkFullyPaid(true);
@@ -633,14 +659,29 @@ export function RiceBatchTab() {
                 }
               />
             </div>
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-slate-700">Nhà cung cấp</label>
-              <Input
-                value={editingBatch.supplier}
-                onChange={(e) =>
-                  setEditingBatch({ ...editingBatch, supplier: e.target.value })
-                }
-              />
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-slate-700">Nhà cung cấp</label>
+                <Input
+                  value={editingBatch.supplier}
+                  onChange={(e) =>
+                    setEditingBatch({ ...editingBatch, supplier: e.target.value })
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-slate-700">Ngày nhập</label>
+                <Input
+                  type="date"
+                  value={editingBatch.import_date}
+                  onChange={(e) =>
+                    setEditingBatch({
+                      ...editingBatch,
+                      import_date: e.target.value,
+                    })
+                  }
+                />
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">

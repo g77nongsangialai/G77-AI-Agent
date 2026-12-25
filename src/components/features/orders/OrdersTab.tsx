@@ -22,7 +22,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SideDrawer } from "@/components/ui/drawer";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatVND } from "@/lib/format";
+import { formatVND, getErrorMessage, todayLocalYmd } from "@/lib/format";
 import { inventoryService, orderService, type OrderView } from "@/services/local";
 import type { OrderDeliveryStatus } from "@/types/domain";
 
@@ -53,9 +53,7 @@ export function OrdersTab() {
   });
 
   const [customerId, setCustomerId] = useState("");
-  const [orderDate, setOrderDate] = useState(
-    new Date().toISOString().slice(0, 10)
-  );
+  const [orderDate, setOrderDate] = useState(todayLocalYmd());
   const [deliveryStatus, setDeliveryStatus] =
     useState<OrderDeliveryStatus>("shipping");
   const [paymentMode, setPaymentMode] = useState<"paid" | "partial" | "pending">(
@@ -87,13 +85,16 @@ export function OrdersTab() {
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setEditingOrder(null);
       setFeedback({
         type: "success",
         message: `Đã cập nhật đơn hàng ${updated.order_code}.`,
       });
     },
-    onError: (err: Error) => setFeedback({ type: "error", message: err.message }),
+    onError: (err: unknown) =>
+      setFeedback({ type: "error", message: getErrorMessage(err) }),
   });
 
   const deleteOrderMutation = useMutation({
@@ -103,6 +104,7 @@ export function OrdersTab() {
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
       queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
       queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setDeletingOrder(null);
       setFeedback({
@@ -110,9 +112,9 @@ export function OrdersTab() {
         message: "Đã xóa đơn hàng và tự động hoàn tồn kho thành phẩm, công nợ & số dư quỹ.",
       });
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setDeletingOrder(null);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -240,7 +242,10 @@ export function OrdersTab() {
     onSuccess: (created) => {
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setFeedback({
         type: "success",
         message: `Đã xác nhận đơn ${created.order_code}: Doanh thu ${formatVND(created.total_amount)}, Thực thu ${formatVND(created.paid_amount)}, Công nợ ${formatVND(created.debt_amount)}. Đã tự động trừ tồn kho thành phẩm.`,
@@ -249,8 +254,8 @@ export function OrdersTab() {
       setPartialPaidAmount("");
       setNote("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -261,13 +266,16 @@ export function OrdersTab() {
         order_id: collectingOrder.id,
         amount: Number(collectAmount),
         account_id: effectiveCollectAccountId,
-        tx_date: new Date().toISOString().slice(0, 10),
+        tx_date: todayLocalYmd(),
       });
     },
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: ["sales"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
+      queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       setFeedback({
         type: "success",
         message: `Đã thu nợ đơn ${updated.order_code}. Công nợ còn lại: ${formatVND(updated.debt_amount)}.`,
@@ -275,8 +283,8 @@ export function OrdersTab() {
       setCollectingOrder(null);
       setCollectAmount("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -289,7 +297,13 @@ export function OrdersTab() {
       status: OrderDeliveryStatus;
     }) => orderService.updateDeliveryStatus(orderId, status),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["sales", "orders"] });
+      queryClient.invalidateQueries({ queryKey: ["sales"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
+    },
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -299,11 +313,19 @@ export function OrdersTab() {
     createOrderMutation.mutate();
   };
 
-  const totalRecognizedRevenue = orders
-    .filter((o) => o.delivery_status !== "cancelled")
-    .reduce((sum, o) => sum + o.total_amount, 0);
-  const totalCashCollected = orders.reduce((sum, o) => sum + o.paid_amount, 0);
-  const totalReceivables = orders.reduce((sum, o) => sum + o.debt_amount, 0);
+  const activeOrders = orders.filter((o) => o.delivery_status !== "cancelled");
+  const totalRecognizedRevenue = activeOrders.reduce(
+    (sum, o) => sum + o.total_amount,
+    0
+  );
+  const totalCashCollected = activeOrders.reduce(
+    (sum, o) => sum + o.paid_amount,
+    0
+  );
+  const totalReceivables = activeOrders.reduce(
+    (sum, o) => sum + o.debt_amount,
+    0
+  );
 
   return (
     <div className="space-y-6">
@@ -341,7 +363,7 @@ export function OrdersTab() {
             </div>
           </CardHeader>
           <CardContent className="text-xs text-slate-500">
-            Các đơn trạng thái `partial` và `pending`
+            Các đơn thu 1 phần hoặc đang ghi nợ
           </CardContent>
         </Card>
       </div>
@@ -351,13 +373,25 @@ export function OrdersTab() {
         <CardHeader className="border-b border-[#E2E8F0] pb-4">
           <CardTitle className="flex items-center gap-2">
             <ShoppingBag className="h-4 w-4 text-[#15803D]" />
-            Tạo đơn bán hàng mới (`Order`)
+            Tạo đơn bán hàng mới
           </CardTitle>
           <CardDescription>
-            Xác nhận đơn sẽ tự động trừ tồn kho `ProductSKU` trong 1 transaction. Không cho phép bán vượt tồn kho.
+            Xác nhận đơn sẽ tự động trừ tồn kho thành phẩm. Không cho phép bán vượt tồn kho.
           </CardDescription>
         </CardHeader>
         <CardContent className="pt-5">
+          {(customers.length === 0 || skus.length === 0) && (
+            <div className="mb-4 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>
+                {customers.length === 0 && skus.length === 0
+                  ? "Chưa có khách hàng và mã thành phẩm. Vui lòng tạo Khách hàng (tab bên cạnh) và Thành phẩm đóng túi (mục Kho) trước khi lên đơn."
+                  : customers.length === 0
+                    ? "Chưa có khách hàng nào. Vui lòng chuyển sang tab Khách hàng để thêm khách mới trước."
+                    : "Chưa có mã thành phẩm đóng túi nào trong kho để bán."}
+              </span>
+            </div>
+          )}
           <form onSubmit={handleSubmitOrder} className="space-y-4">
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div className="space-y-1.5">
@@ -412,7 +446,7 @@ export function OrdersTab() {
             <div className="space-y-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-700">
-                  Chi tiết mặt hàng thành phẩm (`ProductSKU`)
+                  Chi tiết mặt hàng thành phẩm
                 </span>
                 <Button
                   type="button"
@@ -450,12 +484,17 @@ export function OrdersTab() {
                       <Input
                         type="number"
                         min="1"
-                        value={line.quantity}
+                        value={line.quantity === 0 ? "" : line.quantity}
                         onChange={(e) =>
                           updateLine(idx, {
-                            quantity: Math.max(1, Number(e.target.value)),
+                            quantity: e.target.value === "" ? 0 : Math.max(0, Math.round(Number(e.target.value))),
                           })
                         }
+                        onBlur={() => {
+                          if (!line.quantity || line.quantity < 1) {
+                            updateLine(idx, { quantity: 1 });
+                          }
+                        }}
                         className="tabular-nums text-xs"
                         placeholder="SL túi"
                       />

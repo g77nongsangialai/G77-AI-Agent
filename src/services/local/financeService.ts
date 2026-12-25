@@ -5,6 +5,7 @@ import {
   nowIsoUtc,
   runInTransaction,
 } from "@/db/client";
+import { SEED_IDS } from "@/db/seed";
 import type {
   Account,
   AccountType,
@@ -167,36 +168,107 @@ export const financeService = {
   },
 
   async createAccount(input: CreateAccountInput): Promise<Account> {
-    const code = input.code.trim().toUpperCase();
+    const rawCode = input.code.trim().toUpperCase();
     const name = input.name.trim();
+    const bankName = input.bank_name?.trim() || null;
+    const accNumber = input.account_number?.trim() || null;
     const openingBalance = Math.round(Number(input.opening_balance));
 
-    if (!code || !name) {
-      throw new Error("Vui lòng nhập mã và tên tài khoản.");
+    if (!name) {
+      throw new Error("Vui lòng nhập tên chủ tài khoản hoặc tên quỹ.");
     }
     if (!Number.isFinite(openingBalance) || openingBalance < 0) {
       throw new Error("Số dư đầu kỳ không hợp lệ.");
     }
 
-    const now = nowIsoUtc();
-    const acc: Account = {
-      id: generateUuid(),
-      code,
-      name,
-      account_type: input.account_type,
-      bank_name: input.bank_name?.trim() || null,
-      account_number: input.account_number?.trim() || null,
-      opening_balance: openingBalance,
-      current_balance: openingBalance,
-      is_active: 1,
-      created_at: now,
-      updated_at: now,
-      created_by: "admin",
-      sync_status: "local",
+    const baseCode =
+      rawCode ||
+      (bankName
+        ? bankName
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/[^a-zA-Z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .toUpperCase()
+            .slice(0, 14)
+        : "TK");
+
+    const resolveUniqueAccountCode = (
+      existingAccounts: Array<Pick<Account, "code" | "name" | "account_number">>
+    ): string => {
+      if (accNumber) {
+        const dupAccNum = existingAccounts.find(
+          (a) => a.account_number && a.account_number.trim() === accNumber
+        );
+        if (dupAccNum) {
+          throw new Error(
+            `Số tài khoản "${accNumber}" đã tồn tại (${dupAccNum.code} — ${dupAccNum.name}).`
+          );
+        }
+      }
+
+      const takenCodes = new Set(
+        existingAccounts.map((a) => a.code.trim().toUpperCase())
+      );
+      if (!takenCodes.has(baseCode)) {
+        return baseCode;
+      }
+
+      // Nếu trùng cả mã, cả tên và không có STK khác biệt -> báo trùng thật sự
+      const sameCodeAndName = existingAccounts.find(
+        (a) =>
+          a.code.trim().toUpperCase() === baseCode &&
+          a.name.trim().toLowerCase() === name.toLowerCase() &&
+          (a.account_number ?? null) === accNumber
+      );
+      if (sameCodeAndName) {
+        throw new Error(
+          `Tài khoản "${name}" (${baseCode}) đã tồn tại trong danh sách.`
+        );
+      }
+
+      // Tự động hậu tố 4 số cuối STK (VD: TECHCOMBANK-0679) khi cùng ngân hàng khác người dùng
+      const digitsOnly = (accNumber ?? "").replace(/\D/g, "");
+      if (digitsOnly.length >= 3) {
+        const suffix4 = digitsOnly.slice(-4);
+        const candidate = `${baseCode}-${suffix4}`;
+        if (!takenCodes.has(candidate)) {
+          return candidate;
+        }
+      }
+
+      let seq = 2;
+      while (takenCodes.has(`${baseCode}-${seq}`)) {
+        seq += 1;
+      }
+      return `${baseCode}-${seq}`;
     };
+
+    const now = nowIsoUtc();
 
     return runInTransaction(async (db, store) => {
       if (db) {
+        const existingRows = await db.select<
+          Array<Pick<Account, "code" | "name" | "account_number">>
+        >("SELECT code, name, account_number FROM accounts");
+        const finalCode = resolveUniqueAccountCode(existingRows);
+
+        const acc: Account = {
+          id: generateUuid(),
+          code: finalCode,
+          name,
+          account_type: input.account_type,
+          bank_name: bankName,
+          account_number: accNumber,
+          opening_balance: openingBalance,
+          current_balance: openingBalance,
+          is_active: 1,
+          created_at: now,
+          updated_at: now,
+          created_by: "admin",
+          sync_status: "local",
+        };
+
         await db.execute(
           `INSERT INTO accounts
             (id, code, name, account_type, bank_name, account_number, opening_balance, current_balance, is_active, created_at, updated_at, created_by, sync_status)
@@ -214,12 +286,52 @@ export const financeService = {
             now,
           ]
         );
-      } else {
-        if (store.accounts.some((a) => a.code === acc.code)) {
-          throw new Error(`Mã tài khoản "${acc.code}" đã tồn tại.`);
-        }
-        store.accounts.push(acc);
+        await db.execute(
+          `INSERT INTO audit_log
+            (id, entity_type, entity_id, action, reason, before_snapshot, after_snapshot, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, 'account', $2, 'create', $3, NULL, $4, $5, $6, 'admin', 'local')`,
+          [
+            generateUuid(),
+            acc.id,
+            `Tạo tài khoản ${acc.code} — ${acc.name}`,
+            JSON.stringify(acc),
+            now,
+            now,
+          ]
+        );
+        return acc;
       }
+
+      const finalCode = resolveUniqueAccountCode(store.accounts);
+      const acc: Account = {
+        id: generateUuid(),
+        code: finalCode,
+        name,
+        account_type: input.account_type,
+        bank_name: bankName,
+        account_number: accNumber,
+        opening_balance: openingBalance,
+        current_balance: openingBalance,
+        is_active: 1,
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      };
+      store.accounts.push(acc);
+      store.auditLogs.unshift({
+        id: generateUuid(),
+        entity_type: "account",
+        entity_id: acc.id,
+        action: "create",
+        reason: `Tạo tài khoản ${acc.code} — ${acc.name}`,
+        before_snapshot: null,
+        after_snapshot: JSON.stringify(acc),
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      });
       return acc;
     });
   },
@@ -326,8 +438,8 @@ export const financeService = {
     await runInTransaction(async (db, store) => {
       if (db) {
         const used = await db.select<Array<{ total: number }>>(
-          "SELECT COUNT(*) as total FROM financial_transactions WHERE account_id = $1 OR to_account_id = $1",
-          [id]
+          "SELECT COUNT(*) as total FROM financial_transactions WHERE account_id = $1 OR to_account_id = $2",
+          [id, id]
         );
         if ((used[0]?.total ?? 0) > 0) {
           throw new Error(
@@ -419,6 +531,13 @@ export const financeService = {
 
     return runInTransaction(async (db, store) => {
       if (db) {
+        const dup = await db.select<Array<{ id: UUID }>>(
+          "SELECT id FROM transaction_categories WHERE UPPER(code) = $1",
+          [cat.code]
+        );
+        if (dup.length > 0) {
+          throw new Error(`Mã danh mục "${cat.code}" đã tồn tại.`);
+        }
         await db.execute(
           `INSERT INTO transaction_categories
             (id, code, name, flow_type, description, is_active, created_at, updated_at, created_by, sync_status)
@@ -426,12 +545,38 @@ export const financeService = {
           [cat.id, cat.code, cat.name, cat.flow_type, cat.description, now, now]
         );
       } else {
-        if (store.transactionCategories.some((c) => c.code === cat.code)) {
+        if (store.transactionCategories.some((c) => c.code.toUpperCase() === cat.code)) {
           throw new Error(`Mã danh mục "${cat.code}" đã tồn tại.`);
         }
         store.transactionCategories.push(cat);
       }
       return cat;
+    });
+  },
+
+  async deleteCategory(id: UUID): Promise<void> {
+    const builtInIds = new Set<string>(Object.values(SEED_IDS));
+    if (builtInIds.has(id)) {
+      throw new Error("Không thể xóa danh mục hệ thống mặc định.");
+    }
+    await runInTransaction(async (db, store) => {
+      if (db) {
+        const used = await db.select<Array<{ total: number }>>(
+          "SELECT COUNT(*) as total FROM financial_transactions WHERE category_id = $1",
+          [id]
+        );
+        if ((used[0]?.total ?? 0) > 0) {
+          throw new Error("Không thể xóa danh mục đã phát sinh giao dịch thu chi.");
+        }
+        await db.execute("DELETE FROM transaction_categories WHERE id = $1", [id]);
+        return;
+      }
+      if (store.financialTransactions.some((t) => t.category_id === id)) {
+        throw new Error("Không thể xóa danh mục đã phát sinh giao dịch thu chi.");
+      }
+      const idx = store.transactionCategories.findIndex((c) => c.id === id);
+      if (idx === -1) throw new Error("Không tìm thấy danh mục.");
+      store.transactionCategories.splice(idx, 1);
     });
   },
 
@@ -714,6 +859,14 @@ export const financeService = {
           ])
         )[0];
         if (!srcAcc) throw new Error("Tài khoản điều chỉnh không tồn tại.");
+        if (adjTx.type === "transfer" && adjTx.to_account_id) {
+          const destAcc = (
+            await db.select<Account[]>("SELECT * FROM accounts WHERE id = $1", [
+              adjTx.to_account_id,
+            ])
+          )[0];
+          if (!destAcc) throw new Error("Tài khoản đích điều chỉnh không tồn tại.");
+        }
 
         if (srcDelta !== 0) {
           await db.execute(
@@ -965,6 +1118,7 @@ export const financeService = {
       category: string;
       amount: number;
       related_person?: string | null;
+      reference_type?: string | null;
       tx_date: string;
       note?: string | null;
     }
@@ -972,6 +1126,9 @@ export const financeService = {
     const amount = Math.round(Number(patch.amount));
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new Error("Số tiền giao dịch phải lớn hơn 0.");
+    }
+    if (!patch.account_id) {
+      throw new Error("Vui lòng chọn tài khoản.");
     }
     if (patch.type === "transfer" && (!patch.to_account_id || patch.to_account_id === patch.account_id)) {
       throw new Error("Chuyển tiền nội bộ cần chọn tài khoản đích khác tài khoản nguồn.");
@@ -982,6 +1139,34 @@ export const financeService = {
     ) {
       throw new Error("Vui lòng nhập tên nhân viên ứng trước / hoàn ứng.");
     }
+
+    const resolveUpdatedRefType = (existing: FinancialTransaction): string | null => {
+      const debtRefTypes = new Set([
+        "staff_paid_for_shop",
+        "shop_repay_staff",
+        "shop_advance_staff",
+        "staff_return_shop",
+      ]);
+      if (patch.reference_type !== undefined) {
+        if (
+          existing.reference_type &&
+          !debtRefTypes.has(existing.reference_type) &&
+          existing.reference_id
+        ) {
+          return existing.reference_type;
+        }
+        return patch.reference_type;
+      }
+      if (
+        patch.type !== "advance" &&
+        patch.type !== "reimbursement" &&
+        existing.reference_type &&
+        debtRefTypes.has(existing.reference_type)
+      ) {
+        return null;
+      }
+      return existing.reference_type;
+    };
 
     const now = nowIsoUtc();
 
@@ -994,6 +1179,19 @@ export const financeService = {
         const existing = rows[0];
         if (!existing) throw new Error("Không tìm thấy giao dịch.");
 
+        const srcCheck = await db.select<Account[]>(
+          "SELECT * FROM accounts WHERE id = $1",
+          [patch.account_id]
+        );
+        if (!srcCheck[0]) throw new Error("Tài khoản đã chọn không tồn tại.");
+        if (patch.type === "transfer" && patch.to_account_id) {
+          const destCheck = await db.select<Account[]>(
+            "SELECT * FROM accounts WHERE id = $1",
+            [patch.to_account_id]
+          );
+          if (!destCheck[0]) throw new Error("Tài khoản đích không tồn tại.");
+        }
+
         const updated: FinancialTransaction = {
           ...existing,
           type: patch.type,
@@ -1001,7 +1199,11 @@ export const financeService = {
           to_account_id: patch.type === "transfer" ? (patch.to_account_id ?? null) : null,
           category: patch.category.trim() || existing.category,
           amount,
-          related_person: patch.related_person?.trim() || null,
+          related_person:
+            patch.type === "advance" || patch.type === "reimbursement"
+              ? patch.related_person?.trim() || null
+              : null,
+          reference_type: resolveUpdatedRefType(existing),
           tx_date: patch.tx_date,
           note: patch.note?.trim() || null,
           updated_at: now,
@@ -1009,8 +1211,8 @@ export const financeService = {
 
         await db.execute(
           `UPDATE financial_transactions
-           SET type = $1, account_id = $2, to_account_id = $3, category = $4, amount = $5, related_person = $6, tx_date = $7, note = $8, updated_at = $9
-           WHERE id = $10`,
+           SET type = $1, account_id = $2, to_account_id = $3, category = $4, amount = $5, related_person = $6, reference_type = $7, tx_date = $8, note = $9, updated_at = $10
+           WHERE id = $11`,
           [
             updated.type,
             updated.account_id,
@@ -1018,6 +1220,7 @@ export const financeService = {
             updated.category,
             updated.amount,
             updated.related_person,
+            updated.reference_type,
             updated.tx_date,
             updated.note,
             now,
@@ -1049,6 +1252,16 @@ export const financeService = {
 
       const idx = store.financialTransactions.findIndex((t) => t.id === id);
       if (idx === -1) throw new Error("Không tìm thấy giao dịch.");
+      if (!store.accounts.some((a) => a.id === patch.account_id)) {
+        throw new Error("Tài khoản đã chọn không tồn tại.");
+      }
+      if (
+        patch.type === "transfer" &&
+        patch.to_account_id &&
+        !store.accounts.some((a) => a.id === patch.to_account_id)
+      ) {
+        throw new Error("Tài khoản đích không tồn tại.");
+      }
       const existing = { ...store.financialTransactions[idx] };
 
       const updated: FinancialTransaction = {
@@ -1058,7 +1271,11 @@ export const financeService = {
         to_account_id: patch.type === "transfer" ? (patch.to_account_id ?? null) : null,
         category: patch.category.trim() || existing.category,
         amount,
-        related_person: patch.related_person?.trim() || null,
+        related_person:
+          patch.type === "advance" || patch.type === "reimbursement"
+            ? patch.related_person?.trim() || null
+            : null,
+        reference_type: resolveUpdatedRefType(existing),
         tx_date: patch.tx_date,
         note: patch.note?.trim() || null,
         updated_at: now,
@@ -1133,6 +1350,11 @@ export const financeService = {
       const idx = store.financialTransactions.findIndex((t) => t.id === id);
       if (idx === -1) throw new Error("Không tìm thấy giao dịch để xóa.");
       const existing = store.financialTransactions[idx];
+      for (const tx of store.financialTransactions) {
+        if (tx.adjustment_of_id === id) {
+          tx.adjustment_of_id = null;
+        }
+      }
       store.financialTransactions.splice(idx, 1);
 
       recalculateAllAccountBalancesMemory(store, now);

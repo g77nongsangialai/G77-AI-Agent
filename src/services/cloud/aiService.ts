@@ -1,3 +1,4 @@
+import { getErrorMessage, todayLocalYmd } from "@/lib/format";
 import { analyticsService, resolveDateRange } from "@/services/local/analyticsService";
 import { dashboardService } from "@/services/local/dashboardService";
 import { financeService } from "@/services/local/financeService";
@@ -183,7 +184,7 @@ export function safeParseAiDraftJson(
  */
 export function parseVietnameseHeuristic(
   inputText: string,
-  todayYmd = new Date().toISOString().slice(0, 10)
+  todayYmd = todayLocalYmd()
 ): AiTransactionDraft {
   const text = inputText.trim();
   const lower = text.toLowerCase();
@@ -379,7 +380,7 @@ async function buildLiveBusinessContext(): Promise<Record<string, unknown>> {
   const totalLossKg = packLogs.reduce((s, l) => s + l.loss_weight_kg, 0);
 
   return {
-    ngay_hom_nay: new Date().toISOString().slice(0, 10),
+    ngay_hom_nay: todayLocalYmd(),
     ky_bao_cao: monthReport.range.label,
     quy_tien: {
       tong_quy_vnd: overview.totalAccountBalance,
@@ -402,8 +403,8 @@ async function buildLiveBusinessContext(): Promise<Record<string, unknown>> {
     },
     tam_ung_nhan_vien: advances.map((a) => ({
       nhan_vien: a.related_person,
-      tong_ung_vnd: a.total_advanced,
-      da_hoan_ung_vnd: a.total_reimbursed,
+      shop_dang_no_nv_vnd: a.shop_owes_staff,
+      nv_dang_giu_cua_shop_vnd: a.staff_owes_shop,
       con_phai_quyet_toan_vnd: a.outstanding,
     })),
     kho_gao_xa: {
@@ -510,7 +511,7 @@ export const aiService = {
     }
 
     const config = getAiConfig();
-    const todayYmd = new Date().toISOString().slice(0, 10);
+    const todayYmd = todayLocalYmd();
 
     if (!config.enabled) {
       throw new Error(
@@ -550,7 +551,7 @@ export const aiService = {
       return fallback;
     } catch (err) {
       const fallback = parseVietnameseHeuristic(cleaned, todayYmd);
-      fallback.warning = `Không kết nối được ${config.provider.toUpperCase()} (${(err as Error).message}) — đã tạo bản nháp bằng bộ phân tích cục bộ.`;
+      fallback.warning = `Không kết nối được ${config.provider.toUpperCase()} (${getErrorMessage(err)}) — đã tạo bản nháp bằng bộ phân tích cục bộ.`;
       return fallback;
     }
   },
@@ -678,7 +679,7 @@ export const aiService = {
             lossRatePercent,
             topSkuLabel,
           },
-          warning: `Không gọi được ${config.provider.toUpperCase()} (${(err as Error).message}) — hiển thị bản tổng hợp cục bộ chính xác từ sổ gốc.`,
+          warning: `Không gọi được ${config.provider.toUpperCase()} (${getErrorMessage(err)}) — hiển thị bản tổng hợp cục bộ chính xác từ sổ gốc.`,
         };
       }
     }
@@ -749,7 +750,7 @@ export const aiService = {
         return {
           answer: fallback,
           source: "local-engine",
-          warning: `Không gọi được ${config.provider.toUpperCase()} (${(err as Error).message}) — tạm trả lời từ dữ liệu cục bộ.`,
+          warning: `Không gọi được ${config.provider.toUpperCase()} (${getErrorMessage(err)}) — tạm trả lời từ dữ liệu cục bộ.`,
         };
       }
     }

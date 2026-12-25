@@ -12,7 +12,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatVND } from "@/lib/format";
+import { formatVND, getErrorMessage } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
   aiService,
@@ -53,6 +53,7 @@ export function FloatingAiChatBox() {
   const [mode, setMode] = useState<ChatMode>("qa");
   const [inputText, setInputText] = useState("");
   const [accountId, setAccountId] = useState("");
+  const [toAccountId, setToAccountId] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "welcome",
@@ -70,6 +71,10 @@ export function FloatingAiChatBox() {
   });
 
   const selectedAccountId = accountId || accounts[0]?.id || "";
+  const selectedToAccountId =
+    toAccountId ||
+    accounts.find((a) => a.id !== selectedAccountId)?.id ||
+    "";
 
   useEffect(() => {
     if (open && scrollRef.current) {
@@ -123,13 +128,13 @@ export function FloatingAiChatBox() {
         ]);
       }
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setMessages((prev) => [
         ...prev,
         {
           id: `err-${Date.now()}`,
           role: "assistant",
-          text: `Không thể xử lý yêu cầu: ${err.message}`,
+          text: `Không thể xử lý yêu cầu: ${getErrorMessage(err)}`,
         },
       ]);
     },
@@ -146,11 +151,13 @@ export function FloatingAiChatBox() {
       const tx = await aiDraftCommitService.commitApprovedDraft({
         draft,
         account_id: selectedAccountId,
+        to_account_id: draft.type === "transfer" ? selectedToAccountId : null,
       });
       return { msgId, tx };
     },
     onSuccess: ({ msgId, tx }) => {
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
       queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
@@ -164,13 +171,13 @@ export function FloatingAiChatBox() {
           })
       );
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setMessages((prev) => [
         ...prev,
         {
           id: `cerr-${Date.now()}`,
           role: "assistant",
-          text: `Ghi sổ thất bại: ${err.message}`,
+          text: `Ghi sổ thất bại: ${getErrorMessage(err)}`,
         },
       ]);
     },
@@ -319,12 +326,14 @@ export function FloatingAiChatBox() {
                       <div className="flex items-center justify-between gap-2">
                         <Badge variant="pending">
                           {msg.draft.type === "advance"
-                            ? "Tạm ứng"
-                            : msg.draft.type === "income"
-                              ? "Thực thu"
-                              : msg.draft.type === "expense"
-                                ? "Thực chi"
-                                : msg.draft.type}
+                            ? "Chi hộ / Tạm ứng"
+                            : msg.draft.type === "reimbursement"
+                              ? "Hoàn ứng"
+                              : msg.draft.type === "transfer"
+                                ? "Chuyển nội bộ"
+                                : msg.draft.type === "income"
+                                  ? "Thực thu"
+                                  : "Thực chi"}
                         </Badge>
                         <span className="font-bold text-slate-900 tabular-nums">
                           {formatVND(msg.draft.amount)}
@@ -351,17 +360,34 @@ export function FloatingAiChatBox() {
                       ) : (
                         <div className="space-y-2 pt-1">
                           {accounts.length > 0 ? (
-                            <select
-                              value={selectedAccountId}
-                              onChange={(e) => setAccountId(e.target.value)}
-                              className="h-8 w-full rounded border border-[#E2E8F0] bg-white px-2 text-[11px]"
-                            >
-                              {accounts.map((acc) => (
-                                <option key={acc.id} value={acc.id}>
-                                  {acc.name} ({formatVND(acc.current_balance)})
-                                </option>
-                              ))}
-                            </select>
+                            <div className="space-y-1.5">
+                              <select
+                                value={selectedAccountId}
+                                onChange={(e) => setAccountId(e.target.value)}
+                                className="h-8 w-full rounded border border-[#E2E8F0] bg-white px-2 text-[11px]"
+                              >
+                                {accounts.map((acc) => (
+                                  <option key={acc.id} value={acc.id}>
+                                    {acc.name} ({formatVND(acc.current_balance)})
+                                  </option>
+                                ))}
+                              </select>
+                              {msg.draft.type === "transfer" && (
+                                <select
+                                  value={selectedToAccountId}
+                                  onChange={(e) => setToAccountId(e.target.value)}
+                                  className="h-8 w-full rounded border border-[#E2E8F0] bg-white px-2 text-[11px]"
+                                >
+                                  {accounts
+                                    .filter((a) => a.id !== selectedAccountId)
+                                    .map((acc) => (
+                                      <option key={acc.id} value={acc.id}>
+                                        Đích: {acc.name} ({formatVND(acc.current_balance)})
+                                      </option>
+                                    ))}
+                                </select>
+                              )}
+                            </div>
                           ) : (
                             <div className="text-[11px] text-[#DC2626]">
                               Chưa có tài khoản quỹ — hãy tạo tài khoản ở mục Tài chính trước.

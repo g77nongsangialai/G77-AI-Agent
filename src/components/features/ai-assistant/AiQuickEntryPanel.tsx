@@ -22,7 +22,7 @@ import {
 } from "@/components/ui/card";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
-import { formatVND } from "@/lib/format";
+import { formatVND, getErrorMessage } from "@/lib/format";
 import {
   aiService,
   type AiTransactionDraft,
@@ -63,9 +63,9 @@ export function AiQuickEntryPanel() {
       setDraft(parsedDraft);
       setFeedback(null);
     },
-    onError: (err: Error) => {
+    onError: (err: unknown) => {
       setDraft(null);
-      setFeedback({ type: "error", message: err.message });
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -79,18 +79,20 @@ export function AiQuickEntryPanel() {
       });
     },
     onSuccess: (tx) => {
+      queryClient.invalidateQueries({ queryKey: ["finance"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
       queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
       queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
       setFeedback({
         type: "success",
-        message: `Admin đã xác nhận & ghi sổ thành công mã ${tx.tx_code} (${formatVND(tx.amount)}) vào SQLite kèm audit_log.`,
+        message: `Đã xác nhận & ghi sổ thành công phiếu ${tx.tx_code} (${formatVND(tx.amount)}).`,
       });
       setDraft(null);
       setPromptText("");
     },
-    onError: (err: Error) => {
-      setFeedback({ type: "error", message: err.message });
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
@@ -250,7 +252,7 @@ export function AiQuickEntryPanel() {
 
               <div className="space-y-1">
                 <label className="text-[11px] font-medium text-slate-700">
-                  Nhân viên liên quan (`related_person`)
+                  Nhân viên liên quan
                 </label>
                 <Input
                   value={draft.related_person ?? ""}

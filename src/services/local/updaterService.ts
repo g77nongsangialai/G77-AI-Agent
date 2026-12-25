@@ -3,7 +3,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { isTauriRuntime } from "@/db/client";
 
-const FALLBACK_APP_VERSION = "0.1.2";
+const FALLBACK_APP_VERSION = "0.1.3";
 
 export type UpdateCheckStatus =
   | "available"

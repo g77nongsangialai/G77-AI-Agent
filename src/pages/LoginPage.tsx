@@ -9,6 +9,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { getErrorMessage } from "@/lib/format";
 import { authService, type AdminSession } from "@/services/local/authService";
 
 interface LoginPageProps {
@@ -29,7 +30,7 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
       const session = await authService.login(username, password);
       onSuccess(session);
     } catch (err) {
-      setError((err as Error).message);
+      setError(getErrorMessage(err));
     } finally {
       setLoading(false);
     }

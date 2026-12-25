@@ -136,9 +136,11 @@ export function resolveDateRange(
   const ref = new Date(referenceDate);
   const today = formatDateYmd(ref);
 
-  if (preset === "custom" && customFrom && customTo) {
-    const fromDate = customFrom <= customTo ? customFrom : customTo;
-    const toDate = customFrom <= customTo ? customTo : customFrom;
+  if (preset === "custom") {
+    const rawFrom = customFrom || customTo || today;
+    const rawTo = customTo || customFrom || today;
+    const fromDate = rawFrom <= rawTo ? rawFrom : rawTo;
+    const toDate = rawFrom <= rawTo ? rawTo : rawFrom;
     return {
       preset: "custom",
       fromDate,
