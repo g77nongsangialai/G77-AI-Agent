@@ -74,6 +74,7 @@ export async function getSqliteClient(): Promise<Database | null> {
       } catch {
         // Bỏ qua nếu SQLite không hỗ trợ thay đổi pragma lúc runtime
       }
+      await ensureSchemaColumns(db);
       await ensureInitialSeed(db);
       sqliteInstance = db;
       return db;
@@ -92,7 +93,14 @@ export function getInMemorySeedStore(): SeedDataset {
       try {
         const saved = window.localStorage.getItem(BROWSER_STORE_KEY);
         if (saved) {
-          memoryStore = JSON.parse(saved) as SeedDataset;
+          const parsed = JSON.parse(saved) as SeedDataset;
+          if (Array.isArray(parsed.accounts)) {
+            parsed.accounts = parsed.accounts.map((a) => ({
+              ...a,
+              owner_type: a.owner_type === "staff" ? "staff" : "company",
+            }));
+          }
+          memoryStore = parsed;
           return memoryStore;
         }
       } catch {
@@ -249,6 +257,68 @@ export function roundWeightKg(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+async function ensureSchemaColumns(db: Database): Promise<void> {
+  const cols = await db.select<Array<{ name: string }>>(
+    "PRAGMA table_info(accounts)"
+  );
+  const hasOwnerType = cols.some((c) => c.name === "owner_type");
+  if (!hasOwnerType) {
+    await db.execute(
+      "ALTER TABLE accounts ADD COLUMN owner_type TEXT NOT NULL DEFAULT 'company' CHECK (owner_type IN ('company', 'staff'))"
+    );
+  }
+
+  // Đồng bộ lại số dư tài khoản từ toàn bộ giao dịch đã xác nhận để đảm bảo Khớp 100% sau nâng cấp
+  const accounts = await db.select<
+    Array<{ id: string; opening_balance: number; current_balance: number }>
+  >("SELECT id, opening_balance, current_balance FROM accounts");
+  if (accounts.length > 0) {
+    const txs = await db.select<
+      Array<{
+        type: string;
+        account_id: string;
+        to_account_id: string | null;
+        amount: number;
+        reference_type: string | null;
+      }>
+    >(
+      "SELECT type, account_id, to_account_id, amount, reference_type FROM financial_transactions WHERE is_confirmed = 1"
+    );
+    for (const acc of accounts) {
+      let computed = acc.opening_balance;
+      for (const tx of txs) {
+        if (tx.account_id === acc.id) {
+          if (tx.type === "income") computed += tx.amount;
+          else if (
+            tx.type === "expense" ||
+            tx.type === "transfer" ||
+            tx.type === "advance"
+          ) {
+            computed -= tx.amount;
+          } else if (tx.type === "reimbursement") {
+            computed +=
+              tx.reference_type === "shop_repay_staff" ? -tx.amount : tx.amount;
+          }
+        }
+        if (
+          tx.to_account_id === acc.id &&
+          (tx.type === "transfer" ||
+            (tx.type === "reimbursement" &&
+              tx.reference_type === "shop_repay_staff"))
+        ) {
+          computed += tx.amount;
+        }
+      }
+      if (computed !== acc.current_balance) {
+        await db.execute(
+          "UPDATE accounts SET current_balance = $1 WHERE id = $2",
+          [computed, acc.id]
+        );
+      }
+    }
+  }
+}
+
 async function ensureInitialSeed(db: Database): Promise<void> {
   const [existingAccounts, existingCategories, existingAudit] = await Promise.all([
     db.select<Array<{ total: number }>>("SELECT COUNT(*) as total FROM accounts"),
@@ -268,13 +338,14 @@ async function ensureInitialSeed(db: Database): Promise<void> {
   for (const acc of SEED_DATA.accounts) {
     await db.execute(
       `INSERT OR IGNORE INTO accounts
-        (id, code, name, account_type, bank_name, account_number, opening_balance, current_balance, is_active, created_at, updated_at, created_by, sync_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        (id, code, name, account_type, owner_type, bank_name, account_number, opening_balance, current_balance, is_active, created_at, updated_at, created_by, sync_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [
         acc.id,
         acc.code,
         acc.name,
         acc.account_type,
+        acc.owner_type ?? "company",
         acc.bank_name,
         acc.account_number,
         acc.opening_balance,

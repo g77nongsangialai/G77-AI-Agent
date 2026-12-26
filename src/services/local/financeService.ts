@@ -8,6 +8,7 @@ import {
 import { SEED_IDS } from "@/db/seed";
 import type {
   Account,
+  AccountOwnerType,
   AccountType,
   AuditLog,
   CategoryFlowType,
@@ -22,6 +23,7 @@ export interface CreateAccountInput {
   code: string;
   name: string;
   account_type: AccountType;
+  owner_type?: AccountOwnerType;
   bank_name?: string | null;
   account_number?: string | null;
   opening_balance: number;
@@ -31,6 +33,7 @@ export interface UpdateAccountInput {
   id: UUID;
   name: string;
   account_type?: AccountType;
+  owner_type?: AccountOwnerType;
   bank_name?: string | null;
   account_number?: string | null;
   opening_balance?: number;
@@ -76,6 +79,8 @@ export interface TransactionFilter {
 
 export interface StaffAdvanceSummary {
   related_person: string;
+  staff_account_id?: UUID | null;
+  staff_account_code?: string | null;
   /** Tổng tiền nhân viên tự bỏ túi chi hộ cho shop */
   total_staff_paid: number;
   /** Tổng tiền shop đã chuyển trả lại cho nhân viên */
@@ -129,14 +134,28 @@ function buildTxCode(type: FinancialTxType, isAdjustment = false): string {
 }
 
 /**
- * Quy ước biến động số dư tài khoản nguồn cho từng loại giao dịch:
+ * Giao dịch có ghi có (+amount) vào tài khoản đích `to_account_id`:
+ * - Chuyển tiền nội bộ (`transfer`)
+ * - Shop trả lại tiền chi hộ từ TK Công ty sang TK Nhân viên (`reimbursement` + `shop_repay_staff`)
+ */
+export function hasDestinationCredit(
+  type: FinancialTxType,
+  referenceType?: string | null
+): boolean {
+  return (
+    type === "transfer" ||
+    (type === "reimbursement" && referenceType === "shop_repay_staff")
+  );
+}
+
+/**
+ * Quy ước biến động số dư tài khoản nguồn (`account_id`) cho từng loại giao dịch:
  * - income: +amount
  * - expense: -amount
  * - transfer: -amount ở account_id và +amount ở to_account_id
- * - advance + reference_type='staff_paid_for_shop' (nhân viên tự bỏ tiền túi chi hộ): 0 (quỹ shop chưa chi)
- * - advance (shop ứng tiền quỹ cho nhân viên): -amount
- * - reimbursement + reference_type='shop_repay_staff' (shop trả lại tiền chi hộ cho NV): -amount
- * - reimbursement (nhân viên nộp tiền tạm ứng về quỹ): +amount
+ * - advance (bao gồm `staff_paid_for_shop` trên TK nhân viên): -amount (TK nhân viên âm xuống để biết đang thiếu tiền)
+ * - reimbursement + `shop_repay_staff`: -amount ở TK nguồn (Công ty) và +amount ở TK đích (Nhân viên)
+ * - reimbursement khác: +amount
  */
 export function getSourceAccountDelta(
   type: FinancialTxType,
@@ -144,9 +163,7 @@ export function getSourceAccountDelta(
   referenceType?: string | null
 ): number {
   if (type === "income") return amount;
-  if (type === "expense" || type === "transfer") return -amount;
-  if (type === "advance") {
-    if (referenceType === "staff_paid_for_shop") return 0;
+  if (type === "expense" || type === "transfer" || type === "advance") {
     return -amount;
   }
   if (type === "reimbursement") {
@@ -160,11 +177,20 @@ export const financeService = {
   async listAccounts(): Promise<Account[]> {
     const db = await getSqliteClient();
     if (!db) {
-      return [...getInMemorySeedStore().accounts].sort((a, b) =>
-        a.code.localeCompare(b.code)
-      );
+      return [...getInMemorySeedStore().accounts]
+        .map((a) => ({
+          ...a,
+          owner_type: (a.owner_type === "staff" ? "staff" : "company") as AccountOwnerType,
+        }))
+        .sort((a, b) => a.code.localeCompare(b.code));
     }
-    return db.select<Account[]>("SELECT * FROM accounts ORDER BY code ASC");
+    const rows = await db.select<Account[]>(
+      "SELECT * FROM accounts ORDER BY owner_type ASC, code ASC"
+    );
+    return rows.map((a) => ({
+      ...a,
+      owner_type: (a.owner_type === "staff" ? "staff" : "company") as AccountOwnerType,
+    }));
   },
 
   async createAccount(input: CreateAccountInput): Promise<Account> {
@@ -247,6 +273,9 @@ export const financeService = {
     const now = nowIsoUtc();
 
     return runInTransaction(async (db, store) => {
+      const ownerType: AccountOwnerType =
+        input.owner_type === "staff" ? "staff" : "company";
+
       if (db) {
         const existingRows = await db.select<
           Array<Pick<Account, "code" | "name" | "account_number">>
@@ -258,6 +287,7 @@ export const financeService = {
           code: finalCode,
           name,
           account_type: input.account_type,
+          owner_type: ownerType,
           bank_name: bankName,
           account_number: accNumber,
           opening_balance: openingBalance,
@@ -271,13 +301,14 @@ export const financeService = {
 
         await db.execute(
           `INSERT INTO accounts
-            (id, code, name, account_type, bank_name, account_number, opening_balance, current_balance, is_active, created_at, updated_at, created_by, sync_status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, 'admin', 'local')`,
+            (id, code, name, account_type, owner_type, bank_name, account_number, opening_balance, current_balance, is_active, created_at, updated_at, created_by, sync_status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, $11, 'admin', 'local')`,
           [
             acc.id,
             acc.code,
             acc.name,
             acc.account_type,
+            ownerType,
             acc.bank_name,
             acc.account_number,
             acc.opening_balance,
@@ -293,7 +324,7 @@ export const financeService = {
           [
             generateUuid(),
             acc.id,
-            `Tạo tài khoản ${acc.code} — ${acc.name}`,
+            `Tạo tài khoản ${acc.code} — ${acc.name} (${ownerType === "staff" ? "Nhân viên" : "Công ty"})`,
             JSON.stringify(acc),
             now,
             now,
@@ -308,6 +339,7 @@ export const financeService = {
         code: finalCode,
         name,
         account_type: input.account_type,
+        owner_type: ownerType,
         bank_name: bankName,
         account_number: accNumber,
         opening_balance: openingBalance,
@@ -361,15 +393,19 @@ export const financeService = {
         if (!existing) throw new Error("Không tìm thấy tài khoản.");
 
         const nextType = input.account_type ?? existing.account_type;
+        const nextOwnerType: AccountOwnerType =
+          input.owner_type ??
+          (existing.owner_type === "staff" ? "staff" : "company");
         const nextOpening = openingBalance ?? existing.opening_balance;
 
         await db.execute(
           `UPDATE accounts
-           SET name = $1, account_type = $2, bank_name = $3, account_number = $4, opening_balance = $5, is_active = $6, updated_at = $7
-           WHERE id = $8`,
+           SET name = $1, account_type = $2, owner_type = $3, bank_name = $4, account_number = $5, opening_balance = $6, is_active = $7, updated_at = $8
+           WHERE id = $9`,
           [
             name,
             nextType,
+            nextOwnerType,
             input.bank_name?.trim() || null,
             input.account_number?.trim() || null,
             nextOpening,
@@ -408,6 +444,7 @@ export const financeService = {
       const before = { ...acc };
       acc.name = name;
       if (input.account_type) acc.account_type = input.account_type;
+      if (input.owner_type) acc.owner_type = input.owner_type;
       acc.bank_name = input.bank_name?.trim() || null;
       acc.account_number = input.account_number?.trim() || null;
       if (openingBalance !== undefined) acc.opening_balance = openingBalance;
@@ -629,58 +666,117 @@ export const financeService = {
       throw new Error("Số tiền giao dịch phải lớn hơn 0 VNĐ.");
     }
     if (!input.account_id) {
-      throw new Error("Vui lòng chọn tài khoản tiền mặt / ngân hàng.");
+      throw new Error("Vui lòng chọn tài khoản.");
     }
-    if (input.type === "transfer") {
+    const refType = input.reference_type?.trim() || null;
+    const needsDestAccount = hasDestinationCredit(input.type, refType);
+
+    if (needsDestAccount) {
       if (!input.to_account_id || input.to_account_id === input.account_id) {
         throw new Error(
-          "Chuyển tiền nội bộ yêu cầu chọn tài khoản đích khác tài khoản nguồn."
+          refType === "shop_repay_staff"
+            ? "Vui lòng chọn Tài khoản nguồn (Công ty) và Tài khoản đích (Nhân viên) khác nhau."
+            : "Chuyển tiền nội bộ yêu cầu chọn tài khoản đích khác tài khoản nguồn."
         );
       }
     }
-    if (
-      (input.type === "advance" || input.type === "reimbursement") &&
-      !input.related_person?.trim()
-    ) {
-      throw new Error(
-        "Giao dịch Chi hộ / Ứng tiền / Hoàn ứng bắt buộc ghi rõ tên nhân viên."
-      );
-    }
 
     const now = nowIsoUtc();
-    const tx: FinancialTransaction = {
-      id: generateUuid(),
-      tx_code: buildTxCode(input.type),
-      type: input.type,
-      account_id: input.account_id,
-      to_account_id: input.type === "transfer" ? (input.to_account_id ?? null) : null,
-      category_id: input.category_id?.trim() || null,
-      category: input.category.trim() || "Giao dịch tài chính",
-      amount,
-      related_person: input.related_person?.trim() || null,
-      reference_type: input.reference_type?.trim() || null,
-      reference_id: null,
-      tx_date: input.tx_date,
-      is_confirmed: 1,
-      adjustment_of_id: null,
-      note: input.note?.trim() || null,
-      created_at: now,
-      updated_at: now,
-      created_by: "admin",
-      sync_status: "local",
-    };
-
-    const srcDelta = getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
 
     return runInTransaction(async (db, store) => {
-      if (db) {
-        const srcRows = await db.select<Account[]>(
-          "SELECT * FROM accounts WHERE id = $1",
-          [tx.account_id]
-        );
-        const srcAcc = srcRows[0];
-        if (!srcAcc) throw new Error("Tài khoản nguồn không tồn tại.");
+      const findAccount = async (accId: UUID): Promise<Account | undefined> => {
+        if (db) {
+          const rows = await db.select<Account[]>(
+            "SELECT * FROM accounts WHERE id = $1",
+            [accId]
+          );
+          return rows[0];
+        }
+        return store.accounts.find((a) => a.id === accId);
+      };
 
+      const srcAcc = await findAccount(input.account_id);
+      if (!srcAcc) throw new Error("Tài khoản nguồn không tồn tại.");
+
+      let destAcc: Account | undefined;
+      if (needsDestAccount && input.to_account_id) {
+        destAcc = await findAccount(input.to_account_id);
+        if (!destAcc) throw new Error("Tài khoản đích không tồn tại.");
+      }
+
+      if (refType === "staff_paid_for_shop" && srcAcc.owner_type !== "staff") {
+        throw new Error(
+          "Giao dịch Nhân viên chi hộ cần chọn Tài khoản phân loại Nhân viên."
+        );
+      }
+      if (refType === "shop_repay_staff") {
+        if (srcAcc.owner_type === "staff") {
+          throw new Error(
+            "Tài khoản nguồn trả tiền chi hộ phải là Tài khoản công ty."
+          );
+        }
+        if (!destAcc || destAcc.owner_type !== "staff") {
+          throw new Error(
+            "Tài khoản đích nhận tiền hoàn trả phải là Tài khoản nhân viên."
+          );
+        }
+      }
+
+      const resolvedPerson =
+        input.related_person?.trim() ||
+        (refType === "staff_paid_for_shop"
+          ? srcAcc.name
+          : refType === "shop_repay_staff" && destAcc
+            ? destAcc.name
+            : null);
+
+      if (
+        (input.type === "advance" || input.type === "reimbursement") &&
+        !resolvedPerson
+      ) {
+        throw new Error(
+          "Giao dịch Chi hộ / Hoàn trả bắt buộc có thông tin nhân viên."
+        );
+      }
+
+      const resolvedCategoryId =
+        input.category_id?.trim() ||
+        (input.type === "advance" || input.type === "reimbursement"
+          ? SEED_IDS.CAT_STAFF_ADVANCE
+          : null);
+      const resolvedCategoryName =
+        input.category.trim() ||
+        (refType === "staff_paid_for_shop"
+          ? "Nhân viên chi hộ"
+          : refType === "shop_repay_staff"
+            ? "Shop trả lại tiền chi hộ"
+            : "Giao dịch tài chính");
+
+      const tx: FinancialTransaction = {
+        id: generateUuid(),
+        tx_code: buildTxCode(input.type),
+        type: input.type,
+        account_id: input.account_id,
+        to_account_id: needsDestAccount ? (input.to_account_id ?? null) : null,
+        category_id: resolvedCategoryId,
+        category: resolvedCategoryName,
+        amount,
+        related_person: resolvedPerson,
+        reference_type: refType,
+        reference_id: null,
+        tx_date: input.tx_date,
+        is_confirmed: 1,
+        adjustment_of_id: null,
+        note: input.note?.trim() || null,
+        created_at: now,
+        updated_at: now,
+        created_by: "admin",
+        sync_status: "local",
+      };
+
+      const srcDelta = getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
+
+      if (db) {
         if (srcDelta !== 0) {
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
@@ -688,12 +784,7 @@ export const financeService = {
           );
         }
 
-        if (tx.type === "transfer" && tx.to_account_id) {
-          const destRows = await db.select<Account[]>(
-            "SELECT * FROM accounts WHERE id = $1",
-            [tx.to_account_id]
-          );
-          if (!destRows[0]) throw new Error("Tài khoản đích không tồn tại.");
+        if (needsDestAccount && tx.to_account_id) {
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance + $1, updated_at = $2 WHERE id = $3",
             [tx.amount, now, tx.to_account_id]
@@ -739,12 +830,7 @@ export const financeService = {
         return tx;
       }
 
-      const srcAcc = store.accounts.find((a) => a.id === tx.account_id);
-      if (!srcAcc) throw new Error("Tài khoản nguồn không tồn tại.");
-
-      if (tx.type === "transfer" && tx.to_account_id) {
-        const destAcc = store.accounts.find((a) => a.id === tx.to_account_id);
-        if (!destAcc) throw new Error("Tài khoản đích không tồn tại.");
+      if (needsDestAccount && destAcc) {
         destAcc.current_balance += tx.amount;
         destAcc.updated_at = now;
       }
@@ -969,14 +1055,78 @@ export const financeService = {
   },
 
   async getStaffAdvanceSummaries(): Promise<StaffAdvanceSummary[]> {
-    const txs = await this.listTransactions();
+    const [accounts, txs] = await Promise.all([
+      this.listAccounts(),
+      this.listTransactions(),
+    ]);
+
+    const staffAccounts = accounts.filter(
+      (a) => a.owner_type === "staff" && a.is_active === 1
+    );
+    const staffAccountIds = new Set(staffAccounts.map((a) => a.id));
     const map = new Map<string, StaffAdvanceSummary>();
 
+    // 1. Tổng hợp trực tiếp từ các Tài khoản phân loại Nhân viên
+    for (const acc of staffAccounts) {
+      const relatedTxs = txs.filter(
+        (t) =>
+          t.is_confirmed === 1 &&
+          (t.account_id === acc.id || t.to_account_id === acc.id)
+      );
+      const totalPaidOut = relatedTxs
+        .filter((t) => t.account_id === acc.id && t.type !== "income")
+        .reduce((s, t) => s + t.amount, 0);
+      const totalRepaidIn = relatedTxs
+        .filter(
+          (t) =>
+            (t.to_account_id === acc.id &&
+              hasDestinationCredit(t.type, t.reference_type)) ||
+            (t.account_id === acc.id && t.type === "income")
+        )
+        .reduce((s, t) => s + t.amount, 0);
+
+      const shopOwesStaff = acc.current_balance < 0 ? Math.abs(acc.current_balance) : 0;
+      const staffOwesShop = acc.current_balance > 0 ? acc.current_balance : 0;
+      const lastDate =
+        relatedTxs[0]?.tx_date ?? acc.updated_at.slice(0, 10);
+
+      map.set(acc.name.trim().toLowerCase(), {
+        related_person: acc.name,
+        staff_account_id: acc.id,
+        staff_account_code: acc.code,
+        total_staff_paid: totalPaidOut,
+        total_shop_repaid: totalRepaidIn,
+        shop_owes_staff: shopOwesStaff,
+        total_advanced: 0,
+        total_reimbursed: 0,
+        staff_owes_shop: staffOwesShop,
+        outstanding: shopOwesStaff + staffOwesShop,
+        tx_count: relatedTxs.length,
+        last_tx_date: lastDate,
+      });
+    }
+
+    // 2. Bổ sung các phiếu ứng/chi hộ cũ chưa gắn vào Tài khoản nhân viên
     for (const tx of txs) {
+      if (tx.is_confirmed !== 1) continue;
       if (tx.type !== "advance" && tx.type !== "reimbursement") continue;
+      if (
+        staffAccountIds.has(tx.account_id) ||
+        (tx.to_account_id && staffAccountIds.has(tx.to_account_id))
+      ) {
+        continue;
+      }
+
       const person = (tx.related_person || "Chưa rõ tên").trim();
-      const existing = map.get(person) ?? {
+      const key = person.toLowerCase();
+      if (map.has(key) && map.get(key)?.staff_account_id) {
+        continue;
+      }
+
+      const existing = map.get(key) ?? {
         related_person: person,
+        staff_account_id: null,
+        staff_account_code: null,
         total_staff_paid: 0,
         total_shop_repaid: 0,
         shop_owes_staff: 0,
@@ -1003,17 +1153,20 @@ export const financeService = {
         }
       }
 
-      existing.shop_owes_staff =
-        existing.total_staff_paid - existing.total_shop_repaid;
-      existing.staff_owes_shop =
-        existing.total_advanced - existing.total_reimbursed;
+      existing.shop_owes_staff = Math.max(
+        0,
+        existing.total_staff_paid - existing.total_shop_repaid
+      );
+      existing.staff_owes_shop = Math.max(
+        0,
+        existing.total_advanced - existing.total_reimbursed
+      );
       existing.outstanding =
-        Math.max(0, existing.shop_owes_staff) +
-        Math.max(0, existing.staff_owes_shop);
+        existing.shop_owes_staff + existing.staff_owes_shop;
       existing.tx_count += 1;
       if (tx.tx_date > existing.last_tx_date) existing.last_tx_date = tx.tx_date;
 
-      map.set(person, existing);
+      map.set(key, existing);
     }
 
     return Array.from(map.values()).sort((a, b) => b.outstanding - a.outstanding);
@@ -1087,7 +1240,7 @@ export const financeService = {
         if (tx.account_id === acc.id) {
           computed += getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
         }
-        if (tx.type === "transfer" && tx.to_account_id === acc.id) {
+        if (hasDestinationCredit(tx.type, tx.reference_type) && tx.to_account_id === acc.id) {
           computed += tx.amount;
         }
       }
@@ -1130,14 +1283,13 @@ export const financeService = {
     if (!patch.account_id) {
       throw new Error("Vui lòng chọn tài khoản.");
     }
-    if (patch.type === "transfer" && (!patch.to_account_id || patch.to_account_id === patch.account_id)) {
-      throw new Error("Chuyển tiền nội bộ cần chọn tài khoản đích khác tài khoản nguồn.");
-    }
-    if (
-      (patch.type === "advance" || patch.type === "reimbursement") &&
-      !patch.related_person?.trim()
-    ) {
-      throw new Error("Vui lòng nhập tên nhân viên ứng trước / hoàn ứng.");
+    const needsDest = hasDestinationCredit(patch.type, patch.reference_type);
+    if (needsDest && (!patch.to_account_id || patch.to_account_id === patch.account_id)) {
+      throw new Error(
+        patch.reference_type === "shop_repay_staff"
+          ? "Vui lòng chọn Tài khoản nguồn (Công ty) và Tài khoản đích (Nhân viên) khác nhau."
+          : "Chuyển tiền nội bộ cần chọn tài khoản đích khác tài khoản nguồn."
+      );
     }
 
     const resolveUpdatedRefType = (existing: FinancialTransaction): string | null => {
@@ -1184,26 +1336,37 @@ export const financeService = {
           [patch.account_id]
         );
         if (!srcCheck[0]) throw new Error("Tài khoản đã chọn không tồn tại.");
-        if (patch.type === "transfer" && patch.to_account_id) {
+        let destCheckAcc: Account | undefined;
+        if (needsDest && patch.to_account_id) {
           const destCheck = await db.select<Account[]>(
             "SELECT * FROM accounts WHERE id = $1",
             [patch.to_account_id]
           );
-          if (!destCheck[0]) throw new Error("Tài khoản đích không tồn tại.");
+          destCheckAcc = destCheck[0];
+          if (!destCheckAcc) throw new Error("Tài khoản đích không tồn tại.");
         }
+
+        const nextRef = resolveUpdatedRefType(existing);
+        const nextNeedsDest = hasDestinationCredit(patch.type, nextRef);
+        const resolvedPerson =
+          patch.type === "advance" || patch.type === "reimbursement"
+            ? patch.related_person?.trim() ||
+              (nextRef === "staff_paid_for_shop"
+                ? srcCheck[0].name
+                : nextRef === "shop_repay_staff" && destCheckAcc
+                  ? destCheckAcc.name
+                  : existing.related_person)
+            : null;
 
         const updated: FinancialTransaction = {
           ...existing,
           type: patch.type,
           account_id: patch.account_id,
-          to_account_id: patch.type === "transfer" ? (patch.to_account_id ?? null) : null,
+          to_account_id: nextNeedsDest ? (patch.to_account_id ?? null) : null,
           category: patch.category.trim() || existing.category,
           amount,
-          related_person:
-            patch.type === "advance" || patch.type === "reimbursement"
-              ? patch.related_person?.trim() || null
-              : null,
-          reference_type: resolveUpdatedRefType(existing),
+          related_person: resolvedPerson,
+          reference_type: nextRef,
           tx_date: patch.tx_date,
           note: patch.note?.trim() || null,
           updated_at: now,
@@ -1252,30 +1415,39 @@ export const financeService = {
 
       const idx = store.financialTransactions.findIndex((t) => t.id === id);
       if (idx === -1) throw new Error("Không tìm thấy giao dịch.");
-      if (!store.accounts.some((a) => a.id === patch.account_id)) {
+      const srcMem = store.accounts.find((a) => a.id === patch.account_id);
+      if (!srcMem) {
         throw new Error("Tài khoản đã chọn không tồn tại.");
       }
-      if (
-        patch.type === "transfer" &&
-        patch.to_account_id &&
-        !store.accounts.some((a) => a.id === patch.to_account_id)
-      ) {
+      const destMem =
+        needsDest && patch.to_account_id
+          ? store.accounts.find((a) => a.id === patch.to_account_id)
+          : undefined;
+      if (needsDest && patch.to_account_id && !destMem) {
         throw new Error("Tài khoản đích không tồn tại.");
       }
       const existing = { ...store.financialTransactions[idx] };
+      const nextRef = resolveUpdatedRefType(existing);
+      const nextNeedsDest = hasDestinationCredit(patch.type, nextRef);
+      const resolvedPerson =
+        patch.type === "advance" || patch.type === "reimbursement"
+          ? patch.related_person?.trim() ||
+            (nextRef === "staff_paid_for_shop"
+              ? srcMem.name
+              : nextRef === "shop_repay_staff" && destMem
+                ? destMem.name
+                : existing.related_person)
+          : null;
 
       const updated: FinancialTransaction = {
         ...existing,
         type: patch.type,
         account_id: patch.account_id,
-        to_account_id: patch.type === "transfer" ? (patch.to_account_id ?? null) : null,
+        to_account_id: nextNeedsDest ? (patch.to_account_id ?? null) : null,
         category: patch.category.trim() || existing.category,
         amount,
-        related_person:
-          patch.type === "advance" || patch.type === "reimbursement"
-            ? patch.related_person?.trim() || null
-            : null,
-        reference_type: resolveUpdatedRefType(existing),
+        related_person: resolvedPerson,
+        reference_type: nextRef,
         tx_date: patch.tx_date,
         note: patch.note?.trim() || null,
         updated_at: now,
@@ -1390,7 +1562,7 @@ function recalculateAllAccountBalancesMemory(
       if (tx.account_id === acc.id) {
         balance += getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
       }
-      if (tx.type === "transfer" && tx.to_account_id === acc.id) {
+      if (hasDestinationCredit(tx.type, tx.reference_type) && tx.to_account_id === acc.id) {
         balance += tx.amount;
       }
     }
@@ -1413,7 +1585,7 @@ async function recalculateAllAccountBalancesSqlite(
       if (tx.account_id === acc.id) {
         balance += getSourceAccountDelta(tx.type, tx.amount, tx.reference_type);
       }
-      if (tx.type === "transfer" && tx.to_account_id === acc.id) {
+      if (hasDestinationCredit(tx.type, tx.reference_type) && tx.to_account_id === acc.id) {
         balance += tx.amount;
       }
     }

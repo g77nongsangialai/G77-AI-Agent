@@ -29,8 +29,8 @@ const TX_TYPE_LABEL: Record<FinancialTxType, string> = {
   income: "Thực thu",
   expense: "Thực chi",
   transfer: "Chuyển nội bộ",
-  advance: "Tạm ứng",
-  reimbursement: "Hoàn ứng",
+  advance: "NV chi hộ",
+  reimbursement: "Trả chi hộ",
 };
 
 export function TransactionHistoryTab() {
@@ -265,6 +265,18 @@ export function TransactionHistoryTab() {
                     {tx.note && (
                       <div className="text-xs text-slate-500">{tx.note}</div>
                     )}
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      {(() => {
+                        const src = accounts.find((a) => a.id === tx.account_id);
+                        const dst = tx.to_account_id
+                          ? accounts.find((a) => a.id === tx.to_account_id)
+                          : null;
+                        const srcLabel = src ? `${src.code} (${src.name})` : "Tài khoản";
+                        return dst
+                          ? `${srcLabel} → ${dst.code} (${dst.name})`
+                          : srcLabel;
+                      })()}
+                    </div>
                   </td>
                   <td className="px-5 py-3.5 text-right font-bold text-slate-900 tabular-nums">
                     {formatVND(tx.amount)}
@@ -367,192 +379,233 @@ export function TransactionHistoryTab() {
           </>
         }
       >
-        {editingTx && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium text-slate-700">Loại giao dịch</label>
-                <select
-                  value={
-                    editingTx.type === "advance" &&
-                    editingTx.reference_type === "staff_paid_for_shop"
-                      ? "staff_paid_for_shop"
-                      : editingTx.type === "reimbursement" &&
-                          editingTx.reference_type === "shop_repay_staff"
-                        ? "shop_repay_staff"
-                        : editingTx.type
-                  }
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "staff_paid_for_shop") {
-                      setEditingTx({
-                        ...editingTx,
-                        type: "advance",
-                        reference_type: "staff_paid_for_shop",
-                      });
-                    } else if (val === "shop_repay_staff") {
-                      setEditingTx({
-                        ...editingTx,
-                        type: "reimbursement",
-                        reference_type: "shop_repay_staff",
-                      });
-                    } else if (val === "advance") {
-                      setEditingTx({
-                        ...editingTx,
-                        type: "advance",
-                        reference_type: "shop_advance_staff",
-                      });
-                    } else if (val === "reimbursement") {
-                      setEditingTx({
-                        ...editingTx,
-                        type: "reimbursement",
-                        reference_type: "staff_return_shop",
-                      });
-                    } else if (val === "transfer") {
-                      const defaultDest =
-                        editingTx.to_account_id &&
-                        editingTx.to_account_id !== editingTx.account_id
-                          ? editingTx.to_account_id
-                          : accounts.find((a) => a.id !== editingTx.account_id)
-                              ?.id ?? null;
-                      setEditingTx({
-                        ...editingTx,
-                        type: "transfer",
-                        to_account_id: defaultDest,
-                      });
-                    } else {
-                      setEditingTx({
-                        ...editingTx,
-                        type: val as FinancialTxType,
-                      });
+        {editingTx && (() => {
+          const companyAccs = accounts.filter((a) => a.owner_type !== "staff");
+          const staffAccs = accounts.filter((a) => a.owner_type === "staff");
+          const isStaffPaid =
+            editingTx.type === "advance" &&
+            editingTx.reference_type === "staff_paid_for_shop";
+          const isShopRepay =
+            editingTx.type === "reimbursement" &&
+            editingTx.reference_type === "shop_repay_staff";
+          const editSourcePool = isStaffPaid
+            ? staffAccs.length > 0
+              ? staffAccs
+              : accounts
+            : isShopRepay
+              ? companyAccs.length > 0
+                ? companyAccs
+                : accounts
+              : accounts;
+          const editDestPool = isShopRepay
+            ? staffAccs.length > 0
+              ? staffAccs
+              : accounts.filter((a) => a.id !== editingTx.account_id)
+            : accounts.filter((a) => a.id !== editingTx.account_id);
+          const showDest = editingTx.type === "transfer" || isShopRepay;
+          const showCategory =
+            editingTx.type === "income" || editingTx.type === "expense";
+
+          return (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium text-slate-700">Loại giao dịch</label>
+                  <select
+                    value={
+                      editingTx.type === "advance"
+                        ? "staff_paid_for_shop"
+                        : editingTx.type === "reimbursement"
+                          ? "shop_repay_staff"
+                          : editingTx.type
                     }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "staff_paid_for_shop") {
+                        const defaultStaff =
+                          staffAccs.find((a) => a.id === editingTx.account_id) ??
+                          staffAccs[0];
+                        setEditingTx({
+                          ...editingTx,
+                          type: "advance",
+                          reference_type: "staff_paid_for_shop",
+                          account_id: defaultStaff?.id ?? editingTx.account_id,
+                          to_account_id: null,
+                          category: "Nhân viên chi hộ",
+                          related_person:
+                            defaultStaff?.name ?? editingTx.related_person,
+                        });
+                      } else if (val === "shop_repay_staff") {
+                        const defaultCompany =
+                          companyAccs.find((a) => a.id === editingTx.account_id) ??
+                          companyAccs[0];
+                        const defaultStaff =
+                          staffAccs.find((a) => a.id === editingTx.to_account_id) ??
+                          staffAccs[0];
+                        setEditingTx({
+                          ...editingTx,
+                          type: "reimbursement",
+                          reference_type: "shop_repay_staff",
+                          account_id: defaultCompany?.id ?? editingTx.account_id,
+                          to_account_id: defaultStaff?.id ?? null,
+                          category: "Shop trả lại tiền chi hộ",
+                          related_person:
+                            defaultStaff?.name ?? editingTx.related_person,
+                        });
+                      } else if (val === "transfer") {
+                        const defaultDest =
+                          editingTx.to_account_id &&
+                          editingTx.to_account_id !== editingTx.account_id
+                            ? editingTx.to_account_id
+                            : accounts.find((a) => a.id !== editingTx.account_id)
+                                ?.id ?? null;
+                        setEditingTx({
+                          ...editingTx,
+                          type: "transfer",
+                          reference_type: null,
+                          to_account_id: defaultDest,
+                        });
+                      } else {
+                        setEditingTx({
+                          ...editingTx,
+                          type: val as FinancialTxType,
+                          reference_type: null,
+                          to_account_id: null,
+                        });
+                      }
+                    }}
+                    className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
+                  >
+                    <option value="income">Thực thu</option>
+                    <option value="expense">Thực chi</option>
+                    <option value="staff_paid_for_shop">
+                      Nhân viên chi hộ (Shop nợ NV)
+                    </option>
+                    <option value="shop_repay_staff">
+                      Shop trả lại tiền chi hộ cho NV
+                    </option>
+                    <option value="transfer">Chuyển nội bộ</option>
+                  </select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium text-slate-700">Ngày giao dịch</label>
+                  <Input
+                    type="date"
+                    value={editingTx.tx_date}
+                    onChange={(e) =>
+                      setEditingTx({ ...editingTx, tx_date: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-slate-700">Số tiền (VNĐ)</label>
+                <CurrencyInput
+                  value={editingTx.amount}
+                  onValueChange={(raw) =>
+                    setEditingTx({ ...editingTx, amount: raw ? Number(raw) : 0 })
+                  }
+                  className="font-bold"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-sm font-medium text-slate-700">
+                  {isStaffPaid
+                    ? "Tài khoản nhân viên"
+                    : isShopRepay
+                      ? "Tài khoản nguồn (Công ty)"
+                      : editingTx.type === "transfer"
+                        ? "Tài khoản nguồn"
+                        : "Tài khoản"}
+                </label>
+                <select
+                  value={editingTx.account_id}
+                  onChange={(e) => {
+                    const nextAccId = e.target.value;
+                    const chosen = editSourcePool.find((a) => a.id === nextAccId);
+                    const nextDest =
+                      editingTx.type === "transfer" &&
+                      editingTx.to_account_id === nextAccId
+                        ? accounts.find((a) => a.id !== nextAccId)?.id ?? null
+                        : editingTx.to_account_id;
+                    setEditingTx({
+                      ...editingTx,
+                      account_id: nextAccId,
+                      to_account_id: nextDest,
+                      related_person: isStaffPaid
+                        ? chosen?.name ?? editingTx.related_person
+                        : editingTx.related_person,
+                    });
                   }}
                   className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
                 >
-                  <option value="income">Thực thu</option>
-                  <option value="expense">Thực chi</option>
-                  <option value="staff_paid_for_shop">
-                    Nhân viên chi hộ (Shop nợ NV)
-                  </option>
-                  <option value="shop_repay_staff">
-                    Shop trả lại tiền chi hộ cho NV
-                  </option>
-                  <option value="advance">Nhân viên ứng tiền quỹ</option>
-                  <option value="reimbursement">Nhân viên nộp hoàn ứng</option>
-                  <option value="transfer">Chuyển nội bộ</option>
+                  {editSourcePool.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
+                    </option>
+                  ))}
                 </select>
               </div>
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium text-slate-700">Ngày giao dịch</label>
-                <Input
-                  type="date"
-                  value={editingTx.tx_date}
-                  onChange={(e) =>
-                    setEditingTx({ ...editingTx, tx_date: e.target.value })
-                  }
-                />
-              </div>
-            </div>
 
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-slate-700">Số tiền (VNĐ)</label>
-              <CurrencyInput
-                value={editingTx.amount}
-                onValueChange={(raw) =>
-                  setEditingTx({ ...editingTx, amount: raw ? Number(raw) : 0 })
-                }
-                className="font-bold"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-slate-700">Tài khoản</label>
-              <select
-                value={editingTx.account_id}
-                onChange={(e) => {
-                  const nextAccId = e.target.value;
-                  const nextDest =
-                    editingTx.type === "transfer" &&
-                    editingTx.to_account_id === nextAccId
-                      ? accounts.find((a) => a.id !== nextAccId)?.id ?? null
-                      : editingTx.to_account_id;
-                  setEditingTx({
-                    ...editingTx,
-                    account_id: nextAccId,
-                    to_account_id: nextDest,
-                  });
-                }}
-                className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
-              >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name} ({formatVND(acc.current_balance)})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {editingTx.type === "transfer" && (
-              <div className="space-y-1.5">
-                <label className="text-sm font-medium text-slate-700">Tài khoản đích</label>
-                <select
-                  value={editingTx.to_account_id ?? ""}
-                  onChange={(e) =>
-                    setEditingTx({
-                      ...editingTx,
-                      to_account_id: e.target.value || null,
-                    })
-                  }
-                  className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
-                >
-                  {accounts
-                    .filter((a) => a.id !== editingTx.account_id)
-                    .map((acc) => (
+              {showDest && (
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium text-slate-700">
+                    {isShopRepay
+                      ? "Tài khoản đích (Nhân viên)"
+                      : "Tài khoản đích"}
+                  </label>
+                  <select
+                    value={editingTx.to_account_id ?? ""}
+                    onChange={(e) => {
+                      const nextDestId = e.target.value || null;
+                      const chosenDest = editDestPool.find(
+                        (a) => a.id === nextDestId
+                      );
+                      setEditingTx({
+                        ...editingTx,
+                        to_account_id: nextDestId,
+                        related_person: isShopRepay
+                          ? chosenDest?.name ?? editingTx.related_person
+                          : editingTx.related_person,
+                      });
+                    }}
+                    className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
+                  >
+                    {editDestPool.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.name}
+                        {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
                       </option>
                     ))}
-                </select>
-              </div>
-            )}
+                  </select>
+                </div>
+              )}
 
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-slate-700">Danh mục</label>
-              <Input
-                value={editingTx.category}
-                onChange={(e) =>
-                  setEditingTx({ ...editingTx, category: e.target.value })
-                }
-              />
-            </div>
+              {showCategory && (
+                <div className="space-y-1.5">
+                  <label className="text-sm font-medium text-slate-700">Danh mục</label>
+                  <Input
+                    value={editingTx.category}
+                    onChange={(e) =>
+                      setEditingTx({ ...editingTx, category: e.target.value })
+                    }
+                  />
+                </div>
+              )}
 
-            {(editingTx.type === "advance" ||
-              editingTx.type === "reimbursement") && (
               <div className="space-y-1.5">
-                <label className="text-sm font-medium text-slate-700">Nhân viên</label>
+                <label className="text-sm font-medium text-slate-700">Ghi chú</label>
                 <Input
-                  value={editingTx.related_person ?? ""}
+                  value={editingTx.note ?? ""}
                   onChange={(e) =>
-                    setEditingTx({
-                      ...editingTx,
-                      related_person: e.target.value || null,
-                    })
+                    setEditingTx({ ...editingTx, note: e.target.value })
                   }
                 />
               </div>
-            )}
-
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-slate-700">Ghi chú</label>
-              <Input
-                value={editingTx.note ?? ""}
-                onChange={(e) =>
-                  setEditingTx({ ...editingTx, note: e.target.value })
-                }
-              />
             </div>
-          </div>
-        )}
+          );
+        })()}
       </SideDrawer>
 
       <ConfirmDialog

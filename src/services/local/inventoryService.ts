@@ -132,11 +132,25 @@ export const inventoryService = {
   async listAccounts(): Promise<Account[]> {
     const db = await getSqliteClient();
     if (!db) {
-      return getInMemorySeedStore().accounts.filter((a) => a.is_active === 1);
+      return getInMemorySeedStore()
+        .accounts.filter((a) => a.is_active === 1)
+        .map((a) => ({
+          ...a,
+          owner_type: (a.owner_type === "staff" ? "staff" : "company") as Account["owner_type"],
+        }))
+        .sort((a, b) => {
+          const ao = a.owner_type === "staff" ? 1 : 0;
+          const bo = b.owner_type === "staff" ? 1 : 0;
+          return ao - bo || a.code.localeCompare(b.code);
+        });
     }
-    return db.select<Account[]>(
-      "SELECT * FROM accounts WHERE is_active = 1 ORDER BY code ASC"
+    const rows = await db.select<Account[]>(
+      "SELECT * FROM accounts WHERE is_active = 1 ORDER BY CASE WHEN owner_type = 'staff' THEN 1 ELSE 0 END ASC, code ASC"
     );
+    return rows.map((a) => ({
+      ...a,
+      owner_type: (a.owner_type === "staff" ? "staff" : "company") as Account["owner_type"],
+    }));
   },
 
   /**

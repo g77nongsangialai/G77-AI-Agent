@@ -1,7 +1,7 @@
 {
   "name": "g77-business",
   "private": true,
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "G77 Business AI (Gạo Sát Dối) — Desktop Local-First + Cloud Inbox + Read-Only Snapshot",
   "type": "module",
   "scripts": {

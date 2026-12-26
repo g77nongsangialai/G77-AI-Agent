@@ -3,9 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   CheckCircle2,
+  Landmark,
   UserCheck,
   Users,
-  Wallet,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,22 +17,20 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { CurrencyInput } from "@/components/ui/currency-input";
+import { SEED_IDS } from "@/db/seed";
 import { formatDateVN, formatVND, getErrorMessage, todayLocalYmd } from "@/lib/format";
 import {
   financeService,
   type StaffAdvanceSummary,
 } from "@/services/local/financeService";
 
-type SettleDirection = "shop_repay_staff" | "staff_return_shop";
-
 export function AdvancesTab() {
   const queryClient = useQueryClient();
-  const [settling, setSettling] = useState<{
-    person: StaffAdvanceSummary;
-    direction: SettleDirection;
-  } | null>(null);
+  const [settlingPerson, setSettlingPerson] =
+    useState<StaffAdvanceSummary | null>(null);
   const [reimburseAmount, setReimburseAmount] = useState("");
-  const [accountId, setAccountId] = useState("");
+  const [sourceCompanyAccountId, setSourceCompanyAccountId] = useState("");
+  const [destStaffAccountId, setDestStaffAccountId] = useState("");
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -48,27 +46,45 @@ export function AdvancesTab() {
     queryFn: () => financeService.listAccounts(),
   });
 
+  const activeAccounts = accounts.filter((a) => a.is_active === 1);
+  const companyAccounts = activeAccounts.filter(
+    (a) => a.owner_type !== "staff"
+  );
+  const staffAccounts = activeAccounts.filter(
+    (a) => a.owner_type === "staff"
+  );
+  const totalCompanyBalance = companyAccounts.reduce(
+    (s, a) => s + a.current_balance,
+    0
+  );
+
   const summaries = debtOverview?.staffSummaries ?? [];
   const debtCustomers = debtOverview?.debtCustomers ?? [];
-  const selectedAccountId = accountId || accounts[0]?.id || "";
+
+  const selectedSourceId = companyAccounts.some(
+    (a) => a.id === sourceCompanyAccountId
+  )
+    ? sourceCompanyAccountId
+    : companyAccounts[0]?.id || "";
+
+  const selectedDestId = staffAccounts.some((a) => a.id === destStaffAccountId)
+    ? destStaffAccountId
+    : settlingPerson?.staff_account_id || staffAccounts[0]?.id || "";
 
   const settleMutation = useMutation({
     mutationFn: () => {
-      if (!settling) throw new Error("Chưa chọn nhân viên.");
-      const isShopRepay = settling.direction === "shop_repay_staff";
+      if (!settlingPerson) throw new Error("Chưa chọn nhân viên.");
       return financeService.createTransaction({
         type: "reimbursement",
-        account_id: selectedAccountId,
-        category: isShopRepay
-          ? "Shop trả tiền chi hộ cho nhân viên"
-          : "Nhân viên hoàn ứng về quỹ",
+        account_id: selectedSourceId,
+        to_account_id: selectedDestId,
+        category_id: SEED_IDS.CAT_STAFF_ADVANCE,
+        category: "Shop trả lại tiền chi hộ",
         amount: Number(reimburseAmount),
-        related_person: settling.person.related_person,
-        reference_type: settling.direction,
+        related_person: settlingPerson.related_person,
+        reference_type: "shop_repay_staff",
         tx_date: todayLocalYmd(),
-        note: isShopRepay
-          ? `Shop trả lại tiền chi hộ cho ${settling.person.related_person}`
-          : `Nhân viên ${settling.person.related_person} nộp hoàn ứng về quỹ`,
+        note: `Shop trả lại tiền chi hộ cho ${settlingPerson.related_person}`,
       });
     },
     onSuccess: (tx) => {
@@ -79,12 +95,9 @@ export function AdvancesTab() {
       queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
       setFeedback({
         type: "success",
-        message:
-          settling?.direction === "shop_repay_staff"
-            ? `Đã trả ${formatVND(tx.amount)} cho ${tx.related_person} (phiếu ${tx.tx_code}).`
-            : `Đã thu hồi hoàn ứng ${formatVND(tx.amount)} từ ${tx.related_person} (phiếu ${tx.tx_code}).`,
+        message: `Đã chuyển trả ${formatVND(tx.amount)} cho ${tx.related_person} (phiếu ${tx.tx_code}).`,
       });
-      setSettling(null);
+      setSettlingPerson(null);
       setReimburseAmount("");
     },
     onError: (err: unknown) =>
@@ -106,22 +119,7 @@ export function AdvancesTab() {
             </div>
           </CardHeader>
           <CardContent className="text-xs text-slate-600">
-            Tiền nhân viên / thành viên đã tự bỏ túi chi hộ cho shop
-          </CardContent>
-        </Card>
-
-        <Card className="border-amber-200 bg-amber-50/40">
-          <CardHeader className="pb-2">
-            <CardDescription className="flex items-center gap-1.5 text-sm font-semibold text-amber-800">
-              <Wallet className="h-4 w-4" />
-              Nhân viên đang giữ tiền shop
-            </CardDescription>
-            <div className="text-2xl font-bold text-[#B45309] tabular-nums">
-              {formatVND(debtOverview?.totalStaffOwesShop ?? 0)}
-            </div>
-          </CardHeader>
-          <CardContent className="text-xs text-slate-600">
-            Tiền nhân viên ứng từ quỹ shop chưa nộp / quyết toán lại
+            Tổng số tiền âm trên các Tài khoản nhân viên đã chi hộ
           </CardContent>
         </Card>
 
@@ -137,6 +135,25 @@ export function AdvancesTab() {
           </CardHeader>
           <CardContent className="text-xs text-slate-600">
             Tổng công nợ từ {debtCustomers.length} khách hàng chưa thanh toán đủ
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200 bg-slate-50/60">
+          <CardHeader className="pb-2">
+            <CardDescription className="flex items-center gap-1.5 text-sm font-semibold text-slate-700">
+              <Landmark className="h-4 w-4 text-[#15803D]" />
+              Số dư Tài khoản công ty
+            </CardDescription>
+            <div
+              className={`text-2xl font-bold tabular-nums ${
+                totalCompanyBalance < 0 ? "text-[#DC2626]" : "text-slate-900"
+              }`}
+            >
+              {formatVND(totalCompanyBalance)}
+            </div>
+          </CardHeader>
+          <CardContent className="text-xs text-slate-600">
+            Nguồn quỹ công ty dùng để hoàn trả chi hộ cho nhân viên
           </CardContent>
         </Card>
       </div>
@@ -158,78 +175,89 @@ export function AdvancesTab() {
         </div>
       )}
 
-      {/* Form quyết toán nhanh */}
-      {settling && (
+      {/* Form hoàn trả chi hộ 2 tài khoản: Nguồn (Công ty) -> Đích (Nhân viên) */}
+      {settlingPerson && (
         <Card className="border-amber-300 bg-amber-50/50">
           <CardHeader className="pb-3">
             <CardTitle className="text-sm text-[#B45309]">
-              {settling.direction === "shop_repay_staff"
-                ? `Trả tiền chi hộ cho: ${settling.person.related_person}`
-                : `Thu tiền hoàn ứng từ: ${settling.person.related_person}`}
+              Shop trả lại tiền chi hộ cho: {settlingPerson.related_person}
             </CardTitle>
             <CardDescription className="tabular-nums">
-              {settling.direction === "shop_repay_staff" ? (
-                <>
-                  Shop đang thiếu:{" "}
-                  <strong className="text-[#DC2626]">
-                    {formatVND(settling.person.shop_owes_staff)}
-                  </strong>
-                </>
-              ) : (
-                <>
-                  Nhân viên đang giữ của shop:{" "}
-                  <strong className="text-[#B45309]">
-                    {formatVND(settling.person.staff_owes_shop)}
-                  </strong>
-                </>
-              )}
+              Shop đang thiếu:{" "}
+              <strong className="text-[#DC2626]">
+                {formatVND(settlingPerson.shop_owes_staff)}
+              </strong>
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-end gap-3">
             <div className="space-y-1">
               <label className="text-xs font-medium text-slate-700">
-                Số tiền quyết toán (VNĐ)
+                Số tiền hoàn trả (VNĐ) *
               </label>
               <CurrencyInput
                 value={reimburseAmount}
                 onValueChange={setReimburseAmount}
                 placeholder="VD: 40.000"
-                className="w-44 bg-white font-semibold"
+                className="w-40 bg-white font-semibold"
               />
             </div>
             <div className="space-y-1">
               <label className="text-xs font-medium text-slate-700">
-                {settling.direction === "shop_repay_staff"
-                  ? "Tài khoản chi trả"
-                  : "Tài khoản nhận tiền"}
+                Tài khoản nguồn (Công ty) *
               </label>
               <select
-                value={selectedAccountId}
-                onChange={(e) => setAccountId(e.target.value)}
+                value={selectedSourceId}
+                onChange={(e) => setSourceCompanyAccountId(e.target.value)}
                 className="flex h-9 rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
               >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name} ({formatVND(acc.current_balance)})
-                  </option>
-                ))}
+                {companyAccounts.length === 0 ? (
+                  <option value="">-- Chưa có TK Công ty --</option>
+                ) : (
+                  companyAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-slate-700">
+                Tài khoản đích (Nhân viên) *
+              </label>
+              <select
+                value={selectedDestId}
+                onChange={(e) => setDestStaffAccountId(e.target.value)}
+                className="flex h-9 rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
+              >
+                {staffAccounts.length === 0 ? (
+                  <option value="">-- Chưa có TK Nhân viên --</option>
+                ) : (
+                  staffAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
             <Button
               type="button"
               size="sm"
               onClick={() => settleMutation.mutate()}
-              disabled={settleMutation.isPending}
+              disabled={
+                settleMutation.isPending ||
+                !selectedSourceId ||
+                !selectedDestId
+              }
             >
-              {settling.direction === "shop_repay_staff"
-                ? "Xác nhận đã trả tiền"
-                : "Xác nhận đã nộp về quỹ"}
+              Xác nhận đã trả tiền
             </Button>
             <Button
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => setSettling(null)}
+              onClick={() => setSettlingPerson(null)}
             >
               Hủy
             </Button>
@@ -237,27 +265,24 @@ export function AdvancesTab() {
         </Card>
       )}
 
-      {/* Bảng 1: Công nợ với Nhân viên / Thành viên */}
+      {/* Bảng 1: Nhân viên chi hộ / Tài khoản nhân viên đang thiếu tiền */}
       <Card>
         <CardHeader className="border-b border-[#E2E8F0] pb-3.5">
           <CardTitle className="flex items-center gap-2">
             <UserCheck className="h-4 w-4 text-[#DC2626]" />
-            Công nợ Nhân viên &amp; Thành viên (Chi hộ / Tạm ứng)
+            Theo dõi Nhân viên chi hộ (Shop đang thiếu ai)
           </CardTitle>
           <CardDescription>
-            Tách rõ 2 chiều: Shop đang thiếu ai (chi hộ) và ai đang giữ tiền của shop (tạm ứng).
+            Tổng hợp trực tiếp từ các tài khoản được phân loại là &quot;Tài khoản nhân viên&quot;.
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs text-slate-500">
               <tr>
-                <th className="px-4 py-3 font-semibold">Nhân viên</th>
+                <th className="px-4 py-3 font-semibold">Tài khoản nhân viên</th>
                 <th className="px-4 py-3 font-semibold text-right">
                   Shop đang thiếu NV
-                </th>
-                <th className="px-4 py-3 font-semibold text-right">
-                  NV đang giữ của shop
                 </th>
                 <th className="px-4 py-3 font-semibold text-right">
                   Trạng thái
@@ -269,21 +294,27 @@ export function AdvancesTab() {
               {summaries.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={5}
+                    colSpan={4}
                     className="px-4 py-8 text-center text-slate-400"
                   >
-                    Chưa phát sinh khoản chi hộ hoặc tạm ứng nào.
+                    Chưa có tài khoản nhân viên hoặc khoản chi hộ nào. Hãy phân loại &quot;Tài khoản nhân viên&quot; ở tab Tài khoản &amp; Danh mục.
                   </td>
                 </tr>
               ) : (
                 summaries.map((item) => (
-                  <tr key={item.related_person} className="hover:bg-slate-50/70">
+                  <tr
+                    key={item.staff_account_id || item.related_person}
+                    className="hover:bg-slate-50/70"
+                  >
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-900">
                         {item.related_person}
                       </div>
                       <div className="text-xs text-slate-400 tabular-nums">
-                        {item.tx_count} phiếu • Gần nhất:{" "}
+                        {item.staff_account_code
+                          ? `${item.staff_account_code} • `
+                          : ""}
+                        {item.tx_count} giao dịch • Gần nhất:{" "}
                         {formatDateVN(item.last_tx_date)}
                       </div>
                     </td>
@@ -296,58 +327,29 @@ export function AdvancesTab() {
                         <span className="text-slate-400">0 đ</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-bold tabular-nums">
-                      {item.staff_owes_shop > 0 ? (
-                        <span className="text-[#B45309]">
-                          {formatVND(item.staff_owes_shop)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">0 đ</span>
-                      )}
-                    </td>
                     <td className="px-4 py-3 text-right">
                       {item.shop_owes_staff > 0 ? (
                         <Badge variant="danger">Cần trả cho NV</Badge>
-                      ) : item.staff_owes_shop > 0 ? (
-                        <Badge variant="pending">NV cần nộp lại</Badge>
                       ) : (
                         <Badge variant="default">Đã tất toán</Badge>
                       )}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <div className="flex justify-end gap-2">
-                        {item.shop_owes_staff > 0 && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => {
-                              setSettling({
-                                person: item,
-                                direction: "shop_repay_staff",
-                              });
-                              setReimburseAmount(String(item.shop_owes_staff));
-                            }}
-                          >
-                            Trả tiền
-                          </Button>
-                        )}
-                        {item.staff_owes_shop > 0 && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setSettling({
-                                person: item,
-                                direction: "staff_return_shop",
-                              });
-                              setReimburseAmount(String(item.staff_owes_shop));
-                            }}
-                          >
-                            Đã nộp đủ
-                          </Button>
-                        )}
-                      </div>
+                      {item.shop_owes_staff > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => {
+                            setSettlingPerson(item);
+                            setReimburseAmount(String(item.shop_owes_staff));
+                            if (item.staff_account_id) {
+                              setDestStaffAccountId(item.staff_account_id);
+                            }
+                          }}
+                        >
+                          Trả tiền
+                        </Button>
+                      )}
                     </td>
                   </tr>
                 ))

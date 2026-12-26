@@ -1,11 +1,13 @@
 import type { AuditFields, UUID } from "./common";
 
 export type AccountType = "cash" | "bank" | "ewallet";
+export type AccountOwnerType = "company" | "staff";
 
 export interface Account extends AuditFields {
   code: string;
   name: string;
   account_type: AccountType;
+  owner_type?: AccountOwnerType;
   bank_name: string | null;
   account_number: string | null;
   opening_balance: number;

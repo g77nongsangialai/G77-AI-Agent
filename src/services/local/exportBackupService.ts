@@ -239,10 +239,9 @@ export async function backupSqliteToFolder(): Promise<{
   const tableNames = Object.values(TABLES);
   let totalRows = 0;
 
-  const cleanMigrationSql = (SQLITE_MIGRATIONS[0]?.sql ?? "").replace(
-    /^\s*PRAGMA\s+foreign_keys\s*=\s*ON\s*;\s*$/gim,
-    ""
-  );
+  const cleanMigrationSql = SQLITE_MIGRATIONS.map((m) => m.sql)
+    .join("\n\n")
+    .replace(/^\s*PRAGMA\s+foreign_keys\s*=\s*ON\s*;\s*$/gim, "");
 
   const chunks: string[] = [
     `-- ============================================================================`,

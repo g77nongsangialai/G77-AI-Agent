@@ -25,12 +25,22 @@ import { Input } from "@/components/ui/input";
 import { SEED_IDS } from "@/db/seed";
 import { formatVND, getErrorMessage } from "@/lib/format";
 import { financeService } from "@/services/local/financeService";
-import type { Account, AccountType, CategoryFlowType } from "@/types/domain";
+import type {
+  Account,
+  AccountOwnerType,
+  AccountType,
+  CategoryFlowType,
+} from "@/types/domain";
 
 const ACCOUNT_TYPE_LABEL: Record<AccountType, string> = {
   cash: "Tiền mặt",
   bank: "Ngân hàng",
   ewallet: "Ví điện tử",
+};
+
+const OWNER_TYPE_LABEL: Record<AccountOwnerType, string> = {
+  company: "Tài khoản công ty",
+  staff: "Tài khoản nhân viên",
 };
 
 const FLOW_TYPE_LABEL: Record<CategoryFlowType, string> = {
@@ -48,6 +58,7 @@ export function AccountsCategoriesTab() {
   const [accCode, setAccCode] = useState("");
   const [accName, setAccName] = useState("");
   const [accType, setAccType] = useState<AccountType>("bank");
+  const [accOwnerType, setAccOwnerType] = useState<AccountOwnerType>("company");
   const [bankName, setBankName] = useState("");
   const [accNumber, setAccNumber] = useState("");
   const [openingBalance, setOpeningBalance] = useState("0");
@@ -71,6 +82,7 @@ export function AccountsCategoriesTab() {
         id: acc.id,
         name: acc.name,
         account_type: acc.account_type,
+        owner_type: acc.owner_type === "staff" ? "staff" : "company",
         bank_name: acc.bank_name,
         account_number: acc.account_number,
         opening_balance: acc.opening_balance,
@@ -127,6 +139,7 @@ export function AccountsCategoriesTab() {
         code: accCode,
         name: accName,
         account_type: accType,
+        owner_type: accOwnerType,
         bank_name: bankName,
         account_number: accNumber,
         opening_balance: Number(openingBalance),
@@ -231,7 +244,8 @@ export function AccountsCategoriesTab() {
             <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-slate-500">
               <tr>
                 <th className="px-5 py-3.5 font-semibold">Mã &amp; Tên tài khoản</th>
-                <th className="px-5 py-3.5 font-semibold">Loại</th>
+                <th className="px-5 py-3.5 font-semibold">Phân loại</th>
+                <th className="px-5 py-3.5 font-semibold">Hình thức</th>
                 <th className="px-5 py-3.5 font-semibold text-right">Đầu kỳ</th>
                 <th className="px-5 py-3.5 font-semibold text-right">Số dư hiện tại</th>
                 <th className="px-5 py-3.5 font-semibold text-right">Đối chiếu</th>
@@ -241,10 +255,14 @@ export function AccountsCategoriesTab() {
             <tbody className="divide-y divide-[#E2E8F0]">
               {accounts.map((acc) => {
                 const rec = reconciliation.find((r) => r.accountId === acc.id);
+                const ownerType: AccountOwnerType =
+                  acc.owner_type === "staff" ? "staff" : "company";
                 return (
                   <tr
                     key={acc.id}
-                    onClick={() => setEditingAccount({ ...acc })}
+                    onClick={() =>
+                      setEditingAccount({ ...acc, owner_type: ownerType })
+                    }
                     className="cursor-pointer hover:bg-emerald-50/40 transition-colors"
                   >
                     <td className="px-5 py-3.5">
@@ -257,6 +275,13 @@ export function AccountsCategoriesTab() {
                           {acc.bank_name} • {acc.account_number}
                         </div>
                       )}
+                    </td>
+                    <td className="px-5 py-3.5">
+                      <Badge
+                        variant={ownerType === "staff" ? "pending" : "default"}
+                      >
+                        {OWNER_TYPE_LABEL[ownerType]}
+                      </Badge>
                     </td>
                     <td className="px-5 py-3.5">
                       <Badge variant="secondary">
@@ -346,6 +371,25 @@ export function AccountsCategoriesTab() {
       >
         {editingAccount && (
           <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium text-slate-700">
+                Phân loại tài khoản *
+              </label>
+              <select
+                value={editingAccount.owner_type === "staff" ? "staff" : "company"}
+                onChange={(e) =>
+                  setEditingAccount({
+                    ...editingAccount,
+                    owner_type: e.target.value as AccountOwnerType,
+                  })
+                }
+                className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium"
+              >
+                <option value="company">Tài khoản công ty</option>
+                <option value="staff">Tài khoản nhân viên</option>
+              </select>
+            </div>
+
             <div className="space-y-1.5">
               <label className="text-sm font-medium text-slate-700">
                 Tên tài khoản *
@@ -474,6 +518,16 @@ export function AccountsCategoriesTab() {
         <CardContent className="pt-4">
           <form onSubmit={handleCreateAcc} className="space-y-3">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <select
+                value={accOwnerType}
+                onChange={(e) =>
+                  setAccOwnerType(e.target.value as AccountOwnerType)
+                }
+                className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-slate-900"
+              >
+                <option value="company">Tài khoản công ty</option>
+                <option value="staff">Tài khoản nhân viên</option>
+              </select>
               <Input
                 value={accCode}
                 onChange={(e) => setAccCode(e.target.value)}

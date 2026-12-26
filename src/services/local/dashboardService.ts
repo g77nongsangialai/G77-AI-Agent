@@ -70,8 +70,14 @@ export const dashboardService = {
     if (!db) {
       const store = getInMemorySeedStore();
       const activeAccounts = store.accounts.filter((a) => a.is_active === 1);
+      const companyAccounts = activeAccounts.filter(
+        (a) => a.owner_type !== "staff"
+      );
+      const staffAccounts = activeAccounts.filter(
+        (a) => a.owner_type === "staff"
+      );
       const activeSkus = store.productSkus.filter((s) => s.is_active === 1);
-      const totalAccountBalance = activeAccounts.reduce(
+      const totalAccountBalance = companyAccounts.reduce(
         (sum, acc) => sum + acc.current_balance,
         0
       );
@@ -87,9 +93,14 @@ export const dashboardService = {
       const internalTransferTotal = store.financialTransactions
         .filter((tx) => tx.type === "transfer" && tx.is_confirmed === 1)
         .reduce((sum, tx) => sum + tx.amount, 0);
-      const staffAdvanceOutstanding = computeStaffOutstandingFromTxs(
-        store.financialTransactions
+      const staffAccountDeficit = staffAccounts.reduce(
+        (sum, acc) => sum + (acc.current_balance < 0 ? Math.abs(acc.current_balance) : 0),
+        0
       );
+      const staffAdvanceOutstanding =
+        staffAccounts.length > 0
+          ? staffAccountDeficit
+          : computeStaffOutstandingFromTxs(store.financialTransactions);
       const totalReceivables = store.orders
         .filter((o) => o.delivery_status !== "cancelled")
         .reduce((sum, o) => sum + o.debt_amount, 0);
@@ -204,7 +215,9 @@ export const dashboardService = {
       ),
     ]);
 
-    const totalAccountBalance = accounts.reduce(
+    const companyAccounts = accounts.filter((a) => a.owner_type !== "staff");
+    const staffAccounts = accounts.filter((a) => a.owner_type === "staff");
+    const totalAccountBalance = companyAccounts.reduce(
       (sum, a) => sum + a.current_balance,
       0
     );
@@ -213,7 +226,14 @@ export const dashboardService = {
     const cashCollected = Number(txTotalsRow[0]?.cash_collected ?? 0);
     const cashDisbursed = Number(txTotalsRow[0]?.cash_disbursed ?? 0);
     const internalTransferTotal = Number(txTotalsRow[0]?.internal_transfer ?? 0);
-    const staffAdvanceOutstanding = computeStaffOutstandingFromTxs(advanceTxRows);
+    const staffAccountDeficit = staffAccounts.reduce(
+      (sum, acc) => sum + (acc.current_balance < 0 ? Math.abs(acc.current_balance) : 0),
+      0
+    );
+    const staffAdvanceOutstanding =
+      staffAccounts.length > 0
+        ? staffAccountDeficit
+        : computeStaffOutstandingFromTxs(advanceTxRows);
 
     return {
       runtimeMode: "tauri-sqlite",

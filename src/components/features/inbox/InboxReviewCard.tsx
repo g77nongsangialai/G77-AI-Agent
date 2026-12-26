@@ -47,7 +47,15 @@ export function InboxReviewCard({
       : todayLocalYmd()
   );
 
-  const selectedAccountId = accountId || accounts[0]?.id || "";
+  const eligibleAccounts =
+    entryType === "advance"
+      ? accounts.filter((a) => a.owner_type === "staff")
+      : accounts.filter((a) => a.owner_type !== "staff");
+  const accountOptions =
+    eligibleAccounts.length > 0 ? eligibleAccounts : accounts;
+  const selectedAccountId = accountOptions.some((a) => a.id === accountId)
+    ? accountId
+    : accountOptions[0]?.id || "";
   const isPending = entry.status === "pending";
 
   const handleApproveClick = () => {
@@ -224,15 +232,19 @@ export function InboxReviewCard({
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-medium text-slate-600">Tài khoản ghi sổ:</span>
+                <span className="font-medium text-slate-600">
+                  {entryType === "advance"
+                    ? "TK nhân viên chi hộ:"
+                    : "Tài khoản ghi sổ:"}
+                </span>
                 <select
                   value={selectedAccountId}
                   onChange={(e) => setAccountId(e.target.value)}
                   className="h-8 rounded-md border border-[#E2E8F0] bg-white px-2.5 text-xs text-slate-800"
                 >
-                  {accounts.map((acc) => (
+                  {accountOptions.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.name} ({formatVND(acc.current_balance)})
+                      {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
                     </option>
                   ))}
                 </select>

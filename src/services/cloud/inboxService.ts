@@ -301,8 +301,7 @@ export const inboxService = {
       sync_status: "synced",
     };
 
-    const balanceDelta =
-      txType === "income" ? amount : txType === "advance" ? 0 : -amount;
+    const balanceDelta = txType === "income" ? amount : -amount;
 
     let finalTx: FinancialTransaction = createdTx;
 
