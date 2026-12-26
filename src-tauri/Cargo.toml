@@ -1,6 +1,6 @@
 [package]
 name = "g77-business"
-version = "0.1.4"
+version = "0.1.5"
 description = "G77 Business AI (Gạo Sát Dối) — Local-First Desktop App"
 authors = ["G77 Team"]
 edition = "2021"

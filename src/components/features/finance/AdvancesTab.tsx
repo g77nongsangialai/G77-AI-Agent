@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   Landmark,
+  ReceiptText,
   UserCheck,
   Users,
 } from "lucide-react";
@@ -21,8 +23,11 @@ import { SEED_IDS } from "@/db/seed";
 import { formatDateVN, formatVND, getErrorMessage, todayLocalYmd } from "@/lib/format";
 import {
   financeService,
+  hasDestinationCredit,
   type StaffAdvanceSummary,
 } from "@/services/local/financeService";
+import { cn } from "@/lib/utils";
+import type { FinancialTransaction } from "@/types/domain";
 
 export function AdvancesTab() {
   const queryClient = useQueryClient();
@@ -31,6 +36,7 @@ export function AdvancesTab() {
   const [reimburseAmount, setReimburseAmount] = useState("");
   const [sourceCompanyAccountId, setSourceCompanyAccountId] = useState("");
   const [destStaffAccountId, setDestStaffAccountId] = useState("");
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -45,6 +51,31 @@ export function AdvancesTab() {
     queryKey: ["finance", "accounts"],
     queryFn: () => financeService.listAccounts(),
   });
+
+  const { data: allTransactions = [] } = useQuery({
+    queryKey: ["finance", "transactions"],
+    queryFn: () => financeService.listTransactions(),
+  });
+
+  const getTransactionsForStaff = (
+    item: StaffAdvanceSummary
+  ): FinancialTransaction[] => {
+    if (item.staff_account_id) {
+      return allTransactions.filter(
+        (tx) =>
+          tx.is_confirmed === 1 &&
+          (tx.account_id === item.staff_account_id ||
+            tx.to_account_id === item.staff_account_id)
+      );
+    }
+    const targetName = item.related_person.trim().toLowerCase();
+    return allTransactions.filter(
+      (tx) =>
+        tx.is_confirmed === 1 &&
+        (tx.type === "advance" || tx.type === "reimbursement") &&
+        (tx.related_person ?? "").trim().toLowerCase() === targetName
+    );
+  };
 
   const activeAccounts = accounts.filter((a) => a.is_active === 1);
   const companyAccounts = activeAccounts.filter(
@@ -273,7 +304,7 @@ export function AdvancesTab() {
             Theo dõi Nhân viên chi hộ (Shop đang thiếu ai)
           </CardTitle>
           <CardDescription>
-            Tổng hợp trực tiếp từ các tài khoản được phân loại là &quot;Tài khoản nhân viên&quot;.
+            Tổng hợp trực tiếp từ các tài khoản phân loại &quot;Tài khoản nhân viên&quot;. Bấm vào từng nhân viên để xem chi tiết giao dịch đối soát.
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
@@ -301,58 +332,259 @@ export function AdvancesTab() {
                   </td>
                 </tr>
               ) : (
-                summaries.map((item) => (
-                  <tr
-                    key={item.staff_account_id || item.related_person}
-                    className="hover:bg-slate-50/70"
-                  >
-                    <td className="px-4 py-3">
-                      <div className="font-semibold text-slate-900">
-                        {item.related_person}
-                      </div>
-                      <div className="text-xs text-slate-400 tabular-nums">
-                        {item.staff_account_code
-                          ? `${item.staff_account_code} • `
-                          : ""}
-                        {item.tx_count} giao dịch • Gần nhất:{" "}
-                        {formatDateVN(item.last_tx_date)}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-right font-bold tabular-nums">
-                      {item.shop_owes_staff > 0 ? (
-                        <span className="text-[#DC2626]">
-                          {formatVND(item.shop_owes_staff)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">0 đ</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {item.shop_owes_staff > 0 ? (
-                        <Badge variant="danger">Cần trả cho NV</Badge>
-                      ) : (
-                        <Badge variant="default">Đã tất toán</Badge>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {item.shop_owes_staff > 0 && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => {
-                            setSettlingPerson(item);
-                            setReimburseAmount(String(item.shop_owes_staff));
-                            if (item.staff_account_id) {
-                              setDestStaffAccountId(item.staff_account_id);
-                            }
-                          }}
+                summaries.map((item) => {
+                  const rowKey = item.staff_account_id || item.related_person;
+                  const isExpanded = expandedKey === rowKey;
+                  const staffTxs = getTransactionsForStaff(item);
+
+                  return (
+                    <Fragment key={rowKey}>
+                      <tr
+                        onClick={() =>
+                          setExpandedKey((prev) =>
+                            prev === rowKey ? null : rowKey
+                          )
+                        }
+                        className={cn(
+                          "cursor-pointer select-none transition-colors duration-200",
+                          isExpanded
+                            ? "bg-emerald-50/50"
+                            : "hover:bg-slate-50/80"
+                        )}
+                      >
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5">
+                            <span
+                              className={cn(
+                                "flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition-colors duration-200",
+                                isExpanded
+                                  ? "border-[#15803D]/30 bg-[#15803D]/10 text-[#15803D]"
+                                  : "border-[#E2E8F0] bg-[#F8FAFC] text-slate-400"
+                              )}
+                            >
+                              <ChevronDown
+                                className={cn(
+                                  "h-3.5 w-3.5 transition-transform duration-300 ease-out",
+                                  isExpanded && "rotate-180"
+                                )}
+                              />
+                            </span>
+                            <div>
+                              <div className="font-semibold text-slate-900">
+                                {item.related_person}
+                              </div>
+                              <div className="text-xs text-slate-400 tabular-nums">
+                                {item.staff_account_code
+                                  ? `${item.staff_account_code} • `
+                                  : ""}
+                                {item.tx_count} giao dịch • Gần nhất:{" "}
+                                {formatDateVN(item.last_tx_date)}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-bold tabular-nums">
+                          {item.shop_owes_staff > 0 ? (
+                            <span className="text-[#DC2626]">
+                              {formatVND(item.shop_owes_staff)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">0 đ</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {item.shop_owes_staff > 0 ? (
+                            <Badge variant="danger">Cần trả cho NV</Badge>
+                          ) : (
+                            <Badge variant="default">Đã tất toán</Badge>
+                          )}
+                        </td>
+                        <td
+                          className="px-4 py-3 text-right"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          Trả tiền
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                          {item.shop_owes_staff > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => {
+                                setSettlingPerson(item);
+                                setReimburseAmount(
+                                  String(item.shop_owes_staff)
+                                );
+                                if (item.staff_account_id) {
+                                  setDestStaffAccountId(item.staff_account_id);
+                                }
+                              }}
+                            >
+                              Trả tiền
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+
+                      {/* Hàng mở rộng danh sách giao dịch với animation mượt */}
+                      <tr className="bg-[#F8FAFC]/80">
+                        <td colSpan={4} className="p-0 border-0">
+                          <div
+                            className={cn(
+                              "grid transition-[grid-template-rows,opacity] duration-300 ease-out",
+                              isExpanded
+                                ? "grid-rows-[1fr] opacity-100"
+                                : "grid-rows-[0fr] opacity-0"
+                            )}
+                          >
+                            <div className="overflow-hidden">
+                              <div className="border-t border-[#E2E8F0] px-6 py-4 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                                    <ReceiptText className="h-3.5 w-3.5 text-[#15803D]" />
+                                    <span>
+                                      Chi tiết giao dịch của {item.related_person} ({staffTxs.length} phiếu)
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-3 text-xs tabular-nums">
+                                    <span className="text-slate-500">
+                                      Đã chi hộ:{" "}
+                                      <strong className="text-[#DC2626]">
+                                        {formatVND(item.total_staff_paid)}
+                                      </strong>
+                                    </span>
+                                    <span className="text-slate-500">
+                                      Shop đã trả:{" "}
+                                      <strong className="text-[#15803D]">
+                                        {formatVND(item.total_shop_repaid)}
+                                      </strong>
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {staffTxs.length === 0 ? (
+                                  <div className="rounded-lg border border-dashed border-[#E2E8F0] bg-white px-4 py-5 text-center text-xs text-slate-400">
+                                    Tài khoản nhân viên này chưa phát sinh giao dịch nào.
+                                  </div>
+                                ) : (
+                                  <div className="overflow-hidden rounded-lg border border-[#E2E8F0] bg-white">
+                                    <table className="w-full text-left text-xs">
+                                      <thead className="border-b border-[#E2E8F0] bg-slate-50 text-slate-500">
+                                        <tr>
+                                          <th className="px-3.5 py-2.5 font-semibold">
+                                            Ngày &amp; Mã phiếu
+                                          </th>
+                                          <th className="px-3.5 py-2.5 font-semibold">
+                                            Loại giao dịch
+                                          </th>
+                                          <th className="px-3.5 py-2.5 font-semibold">
+                                            Nội dung / Ghi chú
+                                          </th>
+                                          <th className="px-3.5 py-2.5 font-semibold text-right">
+                                            Biến động TK
+                                          </th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-[#E2E8F0]">
+                                        {staffTxs.map((tx) => {
+                                          const isCreditToStaff =
+                                            (item.staff_account_id &&
+                                              tx.to_account_id ===
+                                                item.staff_account_id &&
+                                              hasDestinationCredit(
+                                                tx.type,
+                                                tx.reference_type
+                                              )) ||
+                                            (item.staff_account_id &&
+                                              tx.account_id ===
+                                                item.staff_account_id &&
+                                              tx.type === "income") ||
+                                            (!item.staff_account_id &&
+                                              tx.type === "reimbursement");
+
+                                          const typeLabel =
+                                            tx.type === "reimbursement" &&
+                                            tx.reference_type ===
+                                              "shop_repay_staff"
+                                              ? "Shop trả chi hộ"
+                                              : tx.type === "advance"
+                                                ? "NV chi hộ"
+                                                : tx.type === "expense"
+                                                  ? "Thực chi"
+                                                  : tx.type === "income"
+                                                    ? "Thực thu"
+                                                    : tx.type === "transfer"
+                                                      ? isCreditToStaff
+                                                        ? "Nhận chuyển khoản"
+                                                        : "Chuyển đi"
+                                                      : "Hoàn ứng";
+
+                                          const sourceAccName = accounts.find(
+                                            (a) => a.id === tx.account_id
+                                          )?.code;
+
+                                          return (
+                                            <tr
+                                              key={tx.id}
+                                              className="hover:bg-slate-50/70"
+                                            >
+                                              <td className="whitespace-nowrap px-3.5 py-2.5 tabular-nums">
+                                                <div className="font-medium text-slate-800">
+                                                  {formatDateVN(tx.tx_date)}
+                                                </div>
+                                                <div className="font-mono text-[11px] text-slate-400">
+                                                  {tx.tx_code}
+                                                </div>
+                                              </td>
+                                              <td className="whitespace-nowrap px-3.5 py-2.5">
+                                                <Badge
+                                                  variant={
+                                                    isCreditToStaff
+                                                      ? "default"
+                                                      : tx.type === "advance"
+                                                        ? "pending"
+                                                        : "danger"
+                                                  }
+                                                >
+                                                  {typeLabel}
+                                                </Badge>
+                                              </td>
+                                              <td className="px-3.5 py-2.5 text-slate-700">
+                                                <div className="font-medium">
+                                                  {tx.note || tx.category}
+                                                </div>
+                                                {isCreditToStaff &&
+                                                  sourceAccName &&
+                                                  tx.account_id !==
+                                                    item.staff_account_id && (
+                                                    <div className="text-[11px] text-slate-400">
+                                                      Từ quỹ: {sourceAccName}
+                                                    </div>
+                                                  )}
+                                              </td>
+                                              <td
+                                                className={cn(
+                                                  "whitespace-nowrap px-3.5 py-2.5 text-right font-bold tabular-nums",
+                                                  isCreditToStaff
+                                                    ? "text-[#15803D]"
+                                                    : "text-[#DC2626]"
+                                                )}
+                                              >
+                                                {isCreditToStaff ? "+" : "-"}
+                                                {formatVND(tx.amount)}
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    </Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>
