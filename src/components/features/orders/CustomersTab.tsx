@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, Pencil, Trash2, UserPlus, Users } from "lucide-react";
+import { AlertCircle, CheckCircle2, Pencil, Search, Trash2, UserPlus, Users } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +24,8 @@ export function CustomersTab() {
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
   const [notes, setNotes] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [showAddForm, setShowAddForm] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -95,6 +97,7 @@ export function CustomersTab() {
       setPhone("");
       setAddress("");
       setNotes("");
+      setShowAddForm(false);
     },
     onError: (err: unknown) => {
       setFeedback({ type: "error", message: getErrorMessage(err) });
@@ -108,112 +111,150 @@ export function CustomersTab() {
   };
 
   const totalDebt = customers.reduce((sum, c) => sum + c.receivable_balance, 0);
+  const normalizedSearch = searchTerm.trim().toLowerCase();
+  const filteredCustomers = customers.filter((c) => {
+    if (!normalizedSearch) return true;
+    return (
+      c.customer_code.toLowerCase().includes(normalizedSearch) ||
+      c.name.toLowerCase().includes(normalizedSearch) ||
+      (c.phone ?? "").toLowerCase().includes(normalizedSearch) ||
+      (c.address ?? "").toLowerCase().includes(normalizedSearch)
+    );
+  });
 
   return (
     <div className="space-y-6">
-      <Card>
-        <CardHeader className="border-b border-[#E2E8F0] pb-4">
-          <CardTitle className="flex items-center gap-2">
-            <UserPlus className="h-4 w-4 text-[#15803D]" />
-            Thêm khách hàng lẻ / đại lý sỉ
-          </CardTitle>
-          <CardDescription>
-            Phân loại khách lẻ hoặc đại lý sỉ để tự động áp dụng đúng bảng giá khi lên đơn.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="pt-5">
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-700">
-                  Tên khách hàng / Cửa hàng *
-                </label>
-                <Input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="VD: Cửa hàng Thực Phẩm Sạch An Nhiên"
-                  required
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-700">
-                  Nhóm khách hàng *
-                </label>
-                <select
-                  value={customerType}
-                  onChange={(e) =>
-                    setCustomerType(e.target.value as CustomerType)
-                  }
-                  className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900"
-                >
-                  <option value="retail">Khách lẻ (Giá bán lẻ)</option>
-                  <option value="wholesale">Đại lý sỉ (Giá bán sỉ)</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-700">
-                  Số điện thoại
-                </label>
-                <Input
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="09xx xxx xxx"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <Input
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="Địa chỉ giao gạo..."
-              />
-              <Input
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Ghi chú (VD: giao sáng T4, công nợ 7 ngày...)"
-              />
-            </div>
-
-            <div className="flex justify-end">
-              <Button type="submit" disabled={createMutation.isPending}>
-                <UserPlus className="h-4 w-4" />
-                <span>Lưu khách hàng</span>
-              </Button>
-            </div>
-
-            {feedback && (
-              <div
-                className={`flex items-center gap-2 rounded-md border px-3.5 py-2 text-xs font-medium ${
-                  feedback.type === "success"
-                    ? "border-emerald-200 bg-emerald-50 text-[#15803D]"
-                    : "border-red-200 bg-red-50 text-[#DC2626]"
-                }`}
-              >
-                {feedback.type === "success" ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                )}
-                <span>{feedback.message}</span>
-              </div>
-            )}
-          </form>
-        </CardContent>
-      </Card>
+      {feedback && (
+        <div
+          className={`flex items-center gap-2 rounded-md border px-3.5 py-2.5 text-xs font-medium ${
+            feedback.type === "success"
+              ? "border-emerald-200 bg-emerald-50 text-[#15803D]"
+              : "border-red-200 bg-red-50 text-[#DC2626]"
+          }`}
+        >
+          {feedback.type === "success" ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0" />
+          )}
+          <span>{feedback.message}</span>
+        </div>
+      )}
 
       <Card>
-        <CardHeader className="flex-row items-center justify-between space-y-0 border-b border-[#E2E8F0] pb-4">
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0 border-b border-[#E2E8F0] pb-4">
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-[#15803D]" />
-            <CardTitle className="text-base">Danh bạ khách hàng</CardTitle>
+            <div>
+              <CardTitle className="text-base">Danh sách khách hàng</CardTitle>
+              <CardDescription className="text-xs">
+                Tự động cập nhật khi có khách hàng mới từ mục Tạo đơn bán hàng.
+              </CardDescription>
+            </div>
           </div>
-          <Badge variant={totalDebt > 0 ? "danger" : "default"}>
-            Tổng phải thu: {formatVND(totalDebt)}
-          </Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-52">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+              <Input
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Tìm mã KH, tên, SĐT..."
+                className="pl-8 text-xs"
+              />
+            </div>
+            <Badge variant={totalDebt > 0 ? "danger" : "default"}>
+              Tổng phải thu: {formatVND(totalDebt)}
+            </Badge>
+            <Button
+              type="button"
+              size="sm"
+              variant={showAddForm ? "outline" : "default"}
+              onClick={() => setShowAddForm((prev) => !prev)}
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              <span>{showAddForm ? "Đóng form" : "Thêm khách hàng"}</span>
+            </Button>
+          </div>
         </CardHeader>
+
+        {showAddForm && (
+          <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] p-5">
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-slate-700">
+                    Tên khách hàng / Cửa hàng *
+                  </label>
+                  <Input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="VD: Cửa hàng Thực Phẩm Sạch An Nhiên"
+                    className="bg-white"
+                    required
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-slate-700">
+                    Nhóm khách hàng *
+                  </label>
+                  <select
+                    value={customerType}
+                    onChange={(e) =>
+                      setCustomerType(e.target.value as CustomerType)
+                    }
+                    className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900"
+                  >
+                    <option value="retail">Khách lẻ (Giá bán lẻ)</option>
+                    <option value="wholesale">Đại lý sỉ (Giá bán sỉ)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-slate-700">
+                    Số điện thoại
+                  </label>
+                  <Input
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="09xx xxx xxx"
+                    className="bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <Input
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Địa chỉ giao gạo..."
+                  className="bg-white"
+                />
+                <Input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Ghi chú (VD: giao sáng T4, công nợ 7 ngày...)"
+                  className="bg-white"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowAddForm(false)}
+                >
+                  Hủy
+                </Button>
+                <Button type="submit" disabled={createMutation.isPending}>
+                  <UserPlus className="h-4 w-4" />
+                  <span>Lưu khách hàng</span>
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
+
         <CardContent className="p-0 overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-slate-500">
@@ -226,7 +267,17 @@ export function CustomersTab() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E2E8F0]">
-              {customers.map((c) => (
+              {filteredCustomers.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="px-5 py-10 text-center text-sm text-slate-400"
+                  >
+                    Chưa có khách hàng nào phù hợp.
+                  </td>
+                </tr>
+              ) : (
+                filteredCustomers.map((c) => (
                 <tr
                   key={c.id}
                   onClick={() => setEditingCustomer({ ...c })}
@@ -296,7 +347,8 @@ export function CustomersTab() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                ))
+              )}
             </tbody>
           </table>
         </CardContent>

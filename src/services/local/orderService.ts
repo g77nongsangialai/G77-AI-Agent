@@ -25,7 +25,9 @@ export interface OrderItemView extends OrderItem {
 }
 
 export interface OrderView extends Order {
+  customer_code: string;
   customer_name: string;
+  customer_phone: string | null;
   customer_type: CustomerType;
   items: OrderItemView[];
 }
@@ -182,7 +184,9 @@ export const orderService = {
 
           return {
             ...ord,
+            customer_code: customer?.customer_code ?? "—",
             customer_name: customer?.name ?? "Khách lẻ",
+            customer_phone: customer?.phone ?? null,
             customer_type: customer?.customer_type ?? "retail",
             items,
           };
@@ -190,9 +194,16 @@ export const orderService = {
     }
 
     const orders = await db.select<
-      Array<Order & { customer_name: string; customer_type: CustomerType }>
+      Array<
+        Order & {
+          customer_code: string;
+          customer_name: string;
+          customer_phone: string | null;
+          customer_type: CustomerType;
+        }
+      >
     >(
-      `SELECT o.*, c.name AS customer_name, c.customer_type
+      `SELECT o.*, c.customer_code, c.name AS customer_name, c.phone AS customer_phone, c.customer_type
        FROM orders o
        JOIN customers c ON c.id = o.customer_id
        ORDER BY o.order_date DESC, o.created_at DESC`
@@ -1149,5 +1160,36 @@ export const orderService = {
         sync_status: "local",
       });
     });
+  },
+
+  /**
+   * Tạo khách hàng mới (tự động sinh mã KH-xxx) và tạo đơn hàng ngay trong một thao tác.
+   * Tự động hoàn tác khách hàng nếu tạo đơn thất bại (VD: không đủ tồn kho).
+   */
+  async createOrderWithNewCustomer(
+    customerInput: CreateCustomerInput,
+    orderInput: Omit<CreateOrderInput, "customer_id">
+  ): Promise<{ order: Order; customer: Customer }> {
+    const name = customerInput.name.trim();
+    if (!name) throw new Error("Vui lòng nhập tên khách hàng mới.");
+    if (!orderInput.items.length) {
+      throw new Error("Đơn hàng cần ít nhất 1 sản phẩm thành phẩm.");
+    }
+
+    const customer = await this.createCustomer(customerInput);
+    try {
+      const order = await this.createOrder({
+        ...orderInput,
+        customer_id: customer.id,
+      });
+      return { order, customer };
+    } catch (err) {
+      try {
+        await this.deleteCustomer(customer.id);
+      } catch {
+        // Bỏ qua nếu không thể hoàn tác
+      }
+      throw err;
+    }
   },
 };

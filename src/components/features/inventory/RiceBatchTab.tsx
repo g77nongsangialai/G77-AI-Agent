@@ -130,7 +130,12 @@ export function RiceBatchTab() {
     queryFn: () => inventoryService.listAccounts(),
   });
 
-  const selectedAccountId = accountId || accounts[0]?.id || "";
+  const companyAccounts = accounts.filter((a) => a.owner_type !== "staff");
+  const staffAccounts = accounts.filter((a) => a.owner_type === "staff");
+
+  const selectedAccountId =
+    paymentStatus === "payable" ? "" : accountId || accounts[0]?.id || "";
+  const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
   const estimatedValue = Math.round(
     (Number(initialWeightKg) || 0) * (Number(costPerKg) || 0)
   );
@@ -320,9 +325,15 @@ export function RiceBatchTab() {
                 </label>
                 <select
                   value={paymentStatus}
-                  onChange={(e) =>
-                    setPaymentStatus(e.target.value as BatchPaymentStatus)
-                  }
+                  onChange={(e) => {
+                    const next = e.target.value as BatchPaymentStatus;
+                    setPaymentStatus(next);
+                    if (next === "payable") {
+                      setAccountId("");
+                    } else if (!accountId && accounts[0]) {
+                      setAccountId(accounts[0].id);
+                    }
+                  }}
                   className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900 shadow-sm focus:border-[#15803D] focus:outline-none focus:ring-2 focus:ring-[#15803D]/20"
                 >
                   <option value="payable">
@@ -334,47 +345,84 @@ export function RiceBatchTab() {
               </div>
             </div>
 
-            {paymentStatus !== "payable" && (
-              <div className="grid grid-cols-1 gap-4 rounded-lg border border-amber-200 bg-amber-50/50 p-3.5 md:grid-cols-2">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-slate-700">
-                    Tài khoản chi tiền *
-                  </label>
-                  <select
-                    value={selectedAccountId}
-                    onChange={(e) => setAccountId(e.target.value)}
-                    className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900"
-                  >
-                    {accounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({formatVND(acc.current_balance)})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {paymentStatus === "partial" ? (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-slate-700">
-                      Số tiền trả trước (VNĐ) *
-                    </label>
-                    <CurrencyInput
-                      value={paidAmount}
-                      onValueChange={setPaidAmount}
-                      placeholder={`Nhỏ hơn ${formatVND(estimatedValue)}`}
-                      required
-                    />
-                  </div>
-                ) : (
-                  <div className="flex items-end pb-1 text-xs text-slate-600">
-                    Hệ thống sẽ tạo phiếu chi tự động:{" "}
-                    <strong className="ml-1 text-slate-900 tabular-nums">
-                      {formatVND(estimatedValue)}
-                    </strong>
-                  </div>
+            {/* Tài khoản chi tiền / Nhân viên ứng trước (luôn hiển thị rõ) */}
+            <div className="grid grid-cols-1 gap-4 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 md:grid-cols-2">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-slate-700">
+                  Tài khoản chi tiền / Nhân viên ứng trước
+                  {paymentStatus !== "payable" ? " *" : ""}
+                </label>
+                <select
+                  value={selectedAccountId}
+                  onChange={(e) => {
+                    const nextAccId = e.target.value;
+                    setAccountId(nextAccId);
+                    if (!nextAccId) {
+                      setPaymentStatus("payable");
+                    } else if (paymentStatus === "payable") {
+                      setPaymentStatus("paid");
+                    }
+                  }}
+                  className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900 shadow-sm focus:border-[#15803D] focus:outline-none focus:ring-2 focus:ring-[#15803D]/20"
+                >
+                  <option value="">
+                    — Chưa chi tiền (Ghi nợ NCC) —
+                  </option>
+                  {companyAccounts.length > 0 && (
+                    <optgroup label="Tài khoản công ty">
+                      {companyAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          [Công ty] {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {staffAccounts.length > 0 && (
+                    <optgroup label="Tài khoản nhân viên (Ứng trước / Chi hộ)">
+                      {staffAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          [NV ứng trước] {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                {selectedAccount?.owner_type === "staff" && (
+                  <p className="text-[11px] font-medium text-[#B45309]">
+                    Nhân viên <strong>{selectedAccount.name}</strong> ứng trước nhập gạo — hệ thống sẽ tự trừ số dư tài khoản nhân viên này và cập nhật vào mục &quot;Ai đang thiếu tiền&quot;.
+                  </p>
                 )}
               </div>
-            )}
+
+              {paymentStatus === "partial" ? (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-slate-700">
+                    Số tiền trả trước (VNĐ) *
+                  </label>
+                  <CurrencyInput
+                    value={paidAmount}
+                    onValueChange={setPaidAmount}
+                    placeholder={`Nhỏ hơn ${formatVND(estimatedValue)}`}
+                    required
+                  />
+                </div>
+              ) : paymentStatus === "paid" ? (
+                <div className="flex items-end pb-1 text-xs text-slate-600">
+                  Hệ thống sẽ tạo phiếu chi tự động từ{" "}
+                  <strong className="mx-1 text-slate-900">
+                    {selectedAccount?.name ?? "tài khoản đã chọn"}
+                  </strong>
+                  :{" "}
+                  <strong className="ml-1 text-[#15803D] tabular-nums">
+                    {formatVND(estimatedValue)}
+                  </strong>
+                </div>
+              ) : (
+                <div className="flex items-end pb-1 text-xs text-slate-500">
+                  Chọn 1 tài khoản công ty hoặc tài khoản nhân viên ở bên trái nếu đã chi tiền / ứng trước ngay.
+                </div>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <Input
@@ -449,18 +497,31 @@ export function RiceBatchTab() {
             </div>
             <div className="space-y-1">
               <label className="text-xs font-medium text-slate-700">
-                Tài khoản chi
+                Tài khoản chi / NV ứng trước
               </label>
               <select
                 value={payDebtAccountId || accounts[0]?.id || ""}
                 onChange={(e) => setPayDebtAccountId(e.target.value)}
                 className="flex h-9 rounded-md border border-[#E2E8F0] bg-white px-3 text-sm"
               >
-                {accounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name} ({formatVND(acc.current_balance)})
-                  </option>
-                ))}
+                {companyAccounts.length > 0 && (
+                  <optgroup label="Tài khoản công ty">
+                    {companyAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        [Công ty] {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {staffAccounts.length > 0 && (
+                  <optgroup label="Tài khoản nhân viên (Ứng trước / Chi hộ)">
+                    {staffAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        [NV ứng trước] {acc.code} — {acc.name} ({formatVND(acc.current_balance)})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </div>
             <label className="flex items-center gap-2 pb-2 text-sm text-slate-700">

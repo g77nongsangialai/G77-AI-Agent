@@ -1,14 +1,20 @@
 import { useState } from "react";
-import { History, Landmark, UserCheck, Wallet } from "lucide-react";
+import { Building2, History, Landmark, UserCheck, Wallet } from "lucide-react";
 import {
   AccountsCategoriesTab,
   AdvancesTab,
   CashflowTab,
+  CompanyCashflowTab,
   TransactionHistoryTab,
 } from "@/components/features/finance";
 import { cn } from "@/lib/utils";
 
-type FinanceTabKey = "cashflow" | "accounts" | "advances" | "history";
+type FinanceTabKey =
+  | "cashflow"
+  | "company-ledger"
+  | "accounts"
+  | "advances"
+  | "history";
 
 const TABS: Array<{
   key: FinanceTabKey;
@@ -16,6 +22,7 @@ const TABS: Array<{
   icon: typeof Wallet;
 }> = [
   { key: "cashflow", label: "Thu chi", icon: Wallet },
+  { key: "company-ledger", label: "Thu chi TK công ty", icon: Building2 },
   { key: "advances", label: "Ai đang thiếu tiền", icon: UserCheck },
   { key: "accounts", label: "Tài khoản & Danh mục", icon: Landmark },
   { key: "history", label: "Lịch sử & Nhật ký", icon: History },
@@ -59,6 +66,7 @@ export function FinancePage() {
       </div>
 
       {activeTab === "cashflow" && <CashflowTab />}
+      {activeTab === "company-ledger" && <CompanyCashflowTab />}
       {activeTab === "accounts" && <AccountsCategoriesTab />}
       {activeTab === "advances" && <AdvancesTab />}
       {activeTab === "history" && <TransactionHistoryTab />}

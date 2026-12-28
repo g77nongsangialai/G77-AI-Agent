@@ -256,6 +256,7 @@ export const inventoryService = {
         );
 
         if (effectivePaid > 0 && acc) {
+          const isStaffAdvance = acc.owner_type === "staff";
           await db.execute(
             "UPDATE accounts SET current_balance = current_balance - $1, updated_at = $2 WHERE id = $3",
             [effectivePaid, now, acc.id]
@@ -265,7 +266,7 @@ export const inventoryService = {
           await db.execute(
             `INSERT INTO financial_transactions
               (id, tx_code, type, account_id, to_account_id, category_id, category, amount, related_person, reference_type, reference_id, tx_date, is_confirmed, adjustment_of_id, note, created_at, updated_at, created_by, sync_status)
-             VALUES ($1, $2, 'expense', $3, NULL, $4, $5, $6, NULL, 'rice_batch', $7, $8, 1, NULL, $9, $10, $11, 'admin', 'local')`,
+             VALUES ($1, $2, 'expense', $3, NULL, $4, $5, $6, $7, 'rice_batch', $8, $9, 1, NULL, $10, $11, $12, 'admin', 'local')`,
             [
               txId,
               buildCode("PC"),
@@ -273,9 +274,12 @@ export const inventoryService = {
               SEED_IDS.CAT_BUY_RICE,
               "Thanh toán tiền nhập lúa/gạo xá",
               effectivePaid,
+              isStaffAdvance ? acc.name : null,
               batch.id,
               batch.import_date,
-              `Thanh toán lô gạo ${batch.batch_code} (${batch.supplier})`,
+              isStaffAdvance
+                ? `NV ${acc.name} ứng trước nhập lô gạo ${batch.batch_code} (${batch.supplier})`
+                : `Thanh toán lô gạo ${batch.batch_code} (${batch.supplier})`,
               now,
               now,
             ]
@@ -308,6 +312,7 @@ export const inventoryService = {
         if (effectivePaid > 0 && input.account_id) {
           const acc = store.accounts.find((a) => a.id === input.account_id);
           if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
+          const isStaffAdvance = acc.owner_type === "staff";
           acc.current_balance -= effectivePaid;
           acc.updated_at = now;
 
@@ -320,13 +325,15 @@ export const inventoryService = {
             category_id: SEED_IDS.CAT_BUY_RICE,
             category: "Thanh toán tiền nhập lúa/gạo xá",
             amount: effectivePaid,
-            related_person: null,
+            related_person: isStaffAdvance ? acc.name : null,
             reference_type: "rice_batch",
             reference_id: batch.id,
             tx_date: batch.import_date,
             is_confirmed: 1,
             adjustment_of_id: null,
-            note: `Thanh toán lô gạo ${batch.batch_code} (${batch.supplier})`,
+            note: isStaffAdvance
+              ? `NV ${acc.name} ứng trước nhập lô gạo ${batch.batch_code} (${batch.supplier})`
+              : `Thanh toán lô gạo ${batch.batch_code} (${batch.supplier})`,
             created_at: now,
             updated_at: now,
             created_by: "admin",
@@ -1168,6 +1175,7 @@ export const inventoryService = {
         )[0];
         if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
 
+        const isStaffAdvance = acc.owner_type === "staff";
         await db.execute(
           "UPDATE accounts SET current_balance = current_balance - $1, updated_at = $2 WHERE id = $3",
           [payAmount, now, acc.id]
@@ -1179,17 +1187,20 @@ export const inventoryService = {
         await db.execute(
           `INSERT INTO financial_transactions
             (id, tx_code, type, account_id, to_account_id, category_id, category, amount, related_person, reference_type, reference_id, tx_date, is_confirmed, adjustment_of_id, note, created_at, updated_at, created_by, sync_status)
-           VALUES ($1, $2, 'expense', $3, NULL, $4, 'Thanh toán tiền nhập lúa/gạo xá', $5, NULL, 'rice_batch', $6, $7, 1, NULL, $8, $9, $10, 'admin', 'local')`,
+           VALUES ($1, $2, 'expense', $3, NULL, $4, 'Thanh toán tiền nhập lúa/gạo xá', $5, $6, 'rice_batch', $7, $8, 1, NULL, $9, $10, $11, 'admin', 'local')`,
           [
             generateUuid(),
             buildCode("PC"),
             acc.id,
             SEED_IDS.CAT_BUY_RICE,
             payAmount,
+            isStaffAdvance ? acc.name : null,
             batch.id,
             input.tx_date,
             input.note?.trim() ||
-              `Trả nợ NCC lô gạo ${batch.batch_code} (${batch.supplier})`,
+              (isStaffAdvance
+                ? `NV ${acc.name} ứng trước trả nợ NCC lô gạo ${batch.batch_code} (${batch.supplier})`
+                : `Trả nợ NCC lô gạo ${batch.batch_code} (${batch.supplier})`),
             now,
             now,
           ]
@@ -1217,6 +1228,7 @@ export const inventoryService = {
       const acc = store.accounts.find((a) => a.id === input.account_id);
       if (!acc) throw new Error("Tài khoản thanh toán không tồn tại.");
 
+      const isStaffAdvance = acc.owner_type === "staff";
       const prevStatus = batch.payment_status;
       acc.current_balance -= payAmount;
       acc.updated_at = now;
@@ -1232,7 +1244,7 @@ export const inventoryService = {
         category_id: SEED_IDS.CAT_BUY_RICE,
         category: "Thanh toán tiền nhập lúa/gạo xá",
         amount: payAmount,
-        related_person: null,
+        related_person: isStaffAdvance ? acc.name : null,
         reference_type: "rice_batch",
         reference_id: batch.id,
         tx_date: input.tx_date,
@@ -1240,7 +1252,9 @@ export const inventoryService = {
         adjustment_of_id: null,
         note:
           input.note?.trim() ||
-          `Trả nợ NCC lô gạo ${batch.batch_code} (${batch.supplier})`,
+          (isStaffAdvance
+            ? `NV ${acc.name} ứng trước trả nợ NCC lô gạo ${batch.batch_code} (${batch.supplier})`
+            : `Trả nợ NCC lô gạo ${batch.batch_code} (${batch.supplier})`),
         created_at: now,
         updated_at: now,
         created_by: "admin",
