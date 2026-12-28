@@ -9,8 +9,18 @@ export interface PendingEntryPayload {
   title: string;
   related_person?: string;
   customer_name?: string;
+  customer_phone?: string;
   note?: string;
   captured_at?: string;
+  /** Metadata ghi nhận sau khi Admin duyệt để hỗ trợ hiển thị, sửa hoặc hủy duyệt */
+  imported_tx_id?: string;
+  imported_tx_code?: string;
+  imported_account_id?: string;
+  imported_tx_date?: string;
+  imported_order_id?: string;
+  imported_order_code?: string;
+  imported_customer_id?: string;
+  imported_customer_code?: string;
 }
 
 export interface PendingEntry extends AuditFields {

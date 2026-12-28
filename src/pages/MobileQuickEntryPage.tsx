@@ -50,6 +50,7 @@ export function MobileQuickEntryPage({
   const [title, setTitle] = useState("");
   const [relatedPerson, setRelatedPerson] = useState("");
   const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
   const [note, setNote] = useState("");
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -76,6 +77,7 @@ export function MobileQuickEntryPage({
         title,
         related_person: entryType === "advance" ? relatedPerson : undefined,
         customer_name: entryType === "order" ? customerName : undefined,
+        customer_phone: entryType === "order" ? customerPhone : undefined,
         note,
       }),
     onSuccess: (res) => {
@@ -92,6 +94,7 @@ export function MobileQuickEntryPage({
       setNote("");
       setRelatedPerson("");
       setCustomerName("");
+      setCustomerPhone("");
     },
     onError: (err: unknown) => {
       setFeedback({ type: "error", message: getErrorMessage(err) });
@@ -255,16 +258,31 @@ export function MobileQuickEntryPage({
           )}
 
           {entryType === "order" && (
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-700">
-                Tên khách hàng
-              </label>
-              <Input
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                placeholder="VD: Cô Hạnh Thảo Điền"
-                className="h-11 text-sm"
-              />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">
+                  Tên khách hàng
+                </label>
+                <Input
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="VD: Cô Hạnh Thảo Điền"
+                  className="h-11 text-sm"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700">
+                  Số điện thoại KH
+                </label>
+                <Input
+                  type="tel"
+                  inputMode="tel"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  placeholder="VD: 0901 234 567"
+                  className="h-11 text-sm tabular-nums"
+                />
+              </div>
             </div>
           )}
 

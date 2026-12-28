@@ -16,8 +16,10 @@ import { formatVND, getErrorMessage } from "@/lib/format";
 import {
   inboxService,
   type ApprovePendingEntryInput,
+  type UpdateImportedEntryInput,
 } from "@/services/cloud/inboxService";
-import { inventoryService } from "@/services/local";
+import { inventoryService, orderService } from "@/services/local";
+import type { PendingEntry } from "@/types/cloud";
 
 interface InboxPageProps {
   onOpenStandaloneMode: (mode: "mobile" | "readonly") => void;
@@ -45,19 +47,34 @@ export function InboxPage({ onOpenStandaloneMode }: InboxPageProps) {
     queryFn: () => inventoryService.listAccounts(),
   });
 
+  const { data: customers = [] } = useQuery({
+    queryKey: ["sales", "customers"],
+    queryFn: () => orderService.listCustomers(),
+  });
+
+  const { data: skus = [] } = useQuery({
+    queryKey: ["inventory", "product-skus"],
+    queryFn: () => inventoryService.listProductSkus(),
+  });
+
+  const invalidateAllBusinessQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ["cloud-inbox"] });
+    queryClient.invalidateQueries({ queryKey: ["finance"] });
+    queryClient.invalidateQueries({ queryKey: ["sales"] });
+    queryClient.invalidateQueries({ queryKey: ["inventory"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
+    queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
+  };
+
   const approveMutation = useMutation({
     mutationFn: (payload: ApprovePendingEntryInput) =>
       inboxService.approveAndImportEntry(payload),
-    onSuccess: (tx) => {
-      queryClient.invalidateQueries({ queryKey: ["cloud-inbox"] });
-      queryClient.invalidateQueries({ queryKey: ["finance"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard-overview"] });
-      queryClient.invalidateQueries({ queryKey: ["dashboard-mini-chart"] });
-      queryClient.invalidateQueries({ queryKey: ["analytics-report"] });
-      queryClient.invalidateQueries({ queryKey: ["inventory", "accounts"] });
+    onSuccess: (res) => {
+      invalidateAllBusinessQueries();
       setFeedback({
         type: "success",
-        message: `Đã duyệt & ghi sổ thành công phiếu ${tx.tx_code} (${formatVND(tx.amount)}).`,
+        message: res.summaryMessage,
       });
     },
     onError: (err: unknown) => {
@@ -80,6 +97,59 @@ export function InboxPage({ onOpenStandaloneMode }: InboxPageProps) {
     },
   });
 
+  const reopenMutation = useMutation({
+    mutationFn: (entryId: string) => inboxService.reopenEntry(entryId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["cloud-inbox"] });
+      queryClient.invalidateQueries({ queryKey: ["finance", "audit-logs"] });
+      setFeedback({
+        type: "success",
+        message: "Đã đưa bản ghi quay lại trạng thái Chờ duyệt.",
+      });
+    },
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
+    },
+  });
+
+  const updateImportedMutation = useMutation({
+    mutationFn: (payload: UpdateImportedEntryInput) =>
+      inboxService.updateImportedEntry(payload),
+    onSuccess: (tx) => {
+      invalidateAllBusinessQueries();
+      setFeedback({
+        type: "success",
+        message: `Đã cập nhật phiếu ${tx.tx_code} (${formatVND(tx.amount)}) và tự động điều chỉnh số dư tài khoản.`,
+      });
+    },
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (entry: PendingEntry) => inboxService.deleteEntry(entry),
+    onSuccess: (res) => {
+      invalidateAllBusinessQueries();
+      setFeedback({
+        type: res.cloudWarning ? "error" : "success",
+        message: res.cloudWarning
+          ? `${res.reversedSummary} ${res.cloudWarning}`
+          : res.reversedSummary,
+      });
+    },
+    onError: (err: unknown) => {
+      setFeedback({ type: "error", message: getErrorMessage(err) });
+    },
+  });
+
+  const isBusy =
+    approveMutation.isPending ||
+    rejectMutation.isPending ||
+    reopenMutation.isPending ||
+    updateImportedMutation.isPending ||
+    deleteMutation.isPending;
+
   const pendingCount = entries.filter((e) => e.status === "pending").length;
 
   return (
@@ -96,8 +166,9 @@ export function InboxPage({ onOpenStandaloneMode }: InboxPageProps) {
             </Badge>
           </div>
           <p className="mt-1 text-sm text-slate-500">
-            Kiểm tra giao dịch gửi từ điện thoại và bấm{" "}
-            <strong>&quot;Duyệt &amp; Ghi sổ&quot;</strong> để lưu vào sổ chính.
+            Kiểm tra giao dịch hoặc đơn hàng gửi từ điện thoại và bấm{" "}
+            <strong>&quot;Duyệt &amp; Ghi sổ&quot;</strong> /{" "}
+            <strong>&quot;Duyệt &amp; Tạo đơn&quot;</strong> để lưu vào sổ chính.
           </p>
         </div>
 
@@ -189,7 +260,9 @@ export function InboxPage({ onOpenStandaloneMode }: InboxPageProps) {
               key={entry.id}
               entry={entry}
               accounts={accounts}
-              isBusy={approveMutation.isPending || rejectMutation.isPending}
+              customers={customers}
+              skus={skus}
+              isBusy={isBusy}
               onApprove={(payload) => {
                 setFeedback(null);
                 approveMutation.mutate(payload);
@@ -197,6 +270,18 @@ export function InboxPage({ onOpenStandaloneMode }: InboxPageProps) {
               onReject={(id) => {
                 setFeedback(null);
                 rejectMutation.mutate(id);
+              }}
+              onReopen={(id) => {
+                setFeedback(null);
+                reopenMutation.mutate(id);
+              }}
+              onUpdateImported={(payload) => {
+                setFeedback(null);
+                updateImportedMutation.mutate(payload);
+              }}
+              onDelete={(target) => {
+                setFeedback(null);
+                deleteMutation.mutate(target);
               }}
             />
           ))}

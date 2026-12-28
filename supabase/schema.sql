@@ -115,7 +115,7 @@ BEGIN
 END;
 $$;
 
--- 5. RPC #2: Đánh dấu trạng thái imported / rejected trên pending_entries (khớp đúng 7 cột)
+-- 5. RPC #2: Đánh dấu trạng thái pending / imported / rejected trên pending_entries
 CREATE OR REPLACE FUNCTION public.mark_pending_entry_status(
   p_admin_pin TEXT,
   p_entry_id UUID,
@@ -138,7 +138,7 @@ BEGIN
     RAISE EXCEPTION 'Mã bí mật đồng bộ Admin (Sync PIN) không đúng.' USING ERRCODE = '42501';
   END IF;
 
-  IF p_status NOT IN ('imported', 'rejected') THEN
+  IF p_status NOT IN ('pending', 'imported', 'rejected') THEN
     RAISE EXCEPTION 'Trạng thái không hợp lệ: %', p_status USING ERRCODE = '22023';
   END IF;
 
@@ -152,5 +152,76 @@ BEGIN
 END;
 $$;
 
+-- 6. RPC #3: Cập nhật nội dung/payload bản ghi Hộp thư từ xa (khi Admin sửa lại hoặc gắn mã phiếu/đơn đã duyệt)
+CREATE OR REPLACE FUNCTION public.update_pending_entry_payload(
+  p_admin_pin TEXT,
+  p_entry_id UUID,
+  p_entry_type TEXT,
+  p_payload JSONB
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_expected_pin TEXT;
+  v_updated_count INTEGER;
+BEGIN
+  SELECT secret_value INTO v_expected_pin
+  FROM public.g77_sync_secrets
+  WHERE secret_key = 'admin_sync_pin';
+
+  IF v_expected_pin IS NULL OR coalesce(p_admin_pin, '') <> v_expected_pin THEN
+    RAISE EXCEPTION 'Mã bí mật đồng bộ Admin (Sync PIN) không đúng.' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_entry_type NOT IN ('income', 'expense', 'advance', 'order') THEN
+    RAISE EXCEPTION 'Loại bản ghi không hợp lệ: %', p_entry_type USING ERRCODE = '22023';
+  END IF;
+
+  UPDATE public.pending_entries
+  SET entry_type = p_entry_type,
+      payload = p_payload,
+      updated_at = now()
+  WHERE id = p_entry_id;
+
+  GET DIAGNOSTICS v_updated_count = ROW_COUNT;
+  RETURN v_updated_count > 0;
+END;
+$$;
+
+-- 7. RPC #4: Xóa bản ghi khỏi Hộp thư từ xa (chỉ Admin có Sync PIN)
+CREATE OR REPLACE FUNCTION public.delete_pending_entry(
+  p_admin_pin TEXT,
+  p_entry_id UUID
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_expected_pin TEXT;
+  v_deleted_count INTEGER;
+BEGIN
+  SELECT secret_value INTO v_expected_pin
+  FROM public.g77_sync_secrets
+  WHERE secret_key = 'admin_sync_pin';
+
+  IF v_expected_pin IS NULL OR coalesce(p_admin_pin, '') <> v_expected_pin THEN
+    RAISE EXCEPTION 'Mã bí mật đồng bộ Admin (Sync PIN) không đúng.' USING ERRCODE = '42501';
+  END IF;
+
+  DELETE FROM public.pending_entries
+  WHERE id = p_entry_id;
+
+  GET DIAGNOSTICS v_deleted_count = ROW_COUNT;
+  RETURN v_deleted_count > 0;
+END;
+$$;
+
 GRANT EXECUTE ON FUNCTION public.push_latest_dashboard_snapshot(TEXT, JSONB) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.mark_pending_entry_status(TEXT, UUID, TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.update_pending_entry_payload(TEXT, UUID, TEXT, JSONB) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.delete_pending_entry(TEXT, UUID) TO anon, authenticated;

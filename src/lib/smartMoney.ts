@@ -191,6 +191,29 @@ export function parseSmartMoneyInput(raw: string): SmartMoneyParseResult {
 }
 
 /**
+ * Chuẩn hóa chuỗi khi người dùng đang chỉnh sửa ô nhập tiền có dấu chấm hàng nghìn.
+ * Tránh nhầm lẫn giữa việc xóa bớt số 0 ("200.000" -> "200.00") với việc gõ dở thập phân ("1.5m").
+ */
+export function normalizeMoneyEditingText(
+  prevText: string,
+  nextRaw: string
+): string {
+  const prevTrim = prevText.trim();
+  const nextTrim = nextRaw.trim();
+  if (!nextTrim) return "";
+
+  const prevWasGroupedInteger = /^\d{1,3}(?:\.\d{3})+$/.test(prevTrim);
+  const isDeletion = nextRaw.length < prevText.length;
+
+  if (prevWasGroupedInteger && isDeletion && /^[\d.]+$/.test(nextTrim)) {
+    const digitsOnly = nextTrim.replace(/\./g, "");
+    return digitsOnly;
+  }
+
+  return nextRaw;
+}
+
+/**
  * Định dạng số nguyên VNĐ với dấu chấm hàng nghìn (40000 -> "40.000").
  */
 export function formatVndInteger(amount: number): string {

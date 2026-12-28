@@ -2,6 +2,7 @@ import * as React from "react";
 import { Input } from "@/components/ui/input";
 import {
   formatVndInteger,
+  normalizeMoneyEditingText,
   numberToVietnameseWords,
   parseSmartMoneyInput,
 } from "@/lib/smartMoney";
@@ -76,7 +77,7 @@ export const CurrencyInput = React.forwardRef<
     );
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      const raw = e.target.value;
+      const raw = normalizeMoneyEditingText(draftText, e.target.value);
 
       if (!raw.trim()) {
         setDraftText("");

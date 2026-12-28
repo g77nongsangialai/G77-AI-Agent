@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   formatVndInteger,
+  normalizeMoneyEditingText,
   numberToVietnameseWords,
   parseSmartMoneyInput,
 } from "../src/lib/smartMoney.ts";
@@ -51,6 +52,36 @@ describe("Smart Money Parser (Vietnamese Shorthand & Integer VND)", () => {
   it("formats VND integer with dot thousand separators", () => {
     assert.equal(formatVndInteger(40000), "40.000");
     assert.equal(formatVndInteger(1500000), "1.500.000");
+  });
+
+  it("re-formats cleanly when backspacing digits from dot-formatted integers (200.000 -> 20.000)", () => {
+    // 200.000 -> xóa 1 số 0 -> 200.00 -> phải thành 20.000
+    const step1 = normalizeMoneyEditingText("200.000", "200.00");
+    assert.equal(step1, "20000");
+    const parsed1 = parseSmartMoneyInput(step1);
+    assert.equal(parsed1.isValid, true);
+    assert.equal(parsed1.amount, 20000);
+    assert.equal(formatVndInteger(parsed1.amount!), "20.000");
+
+    // 20.000 -> xóa 1 số 0 -> 20.00 -> phải thành 2.000
+    const step2 = normalizeMoneyEditingText("20.000", "20.00");
+    assert.equal(formatVndInteger(parseSmartMoneyInput(step2).amount!), "2.000");
+
+    // 2.000 -> xóa 1 số 0 -> 2.00 -> phải thành 200
+    const step3 = normalizeMoneyEditingText("2.000", "2.00");
+    assert.equal(formatVndInteger(parseSmartMoneyInput(step3).amount!), "200");
+
+    // 1.500.000 -> xóa 1 số 0 -> 1.500.00 -> phải thành 150.000
+    const step4 = normalizeMoneyEditingText("1.500.000", "1.500.00");
+    assert.equal(
+      formatVndInteger(parseSmartMoneyInput(step4).amount!),
+      "150.000"
+    );
+
+    // Không làm hỏng thao tác gõ dở thập phân 1.5m khi gõ mới hoặc xóa chữ 'm' từ '1.5m'
+    assert.equal(normalizeMoneyEditingText("1", "1."), "1.");
+    assert.equal(normalizeMoneyEditingText("1.", "1.5"), "1.5");
+    assert.equal(normalizeMoneyEditingText("1.5m", "1.5"), "1.5");
   });
 });
 
