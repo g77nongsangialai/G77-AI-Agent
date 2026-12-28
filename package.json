@@ -1,12 +1,14 @@
 {
   "name": "g77-business",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "G77 Business AI (Gạo Sát Dối) — Desktop Local-First + Cloud Inbox + Read-Only Snapshot",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "test": "node --test tests/*.test.ts",
+    "check": "npm test && npm run build",
     "preview": "vite preview",
     "tauri": "tauri"
   },

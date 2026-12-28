@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
   Landmark,
@@ -19,8 +20,13 @@ import {
 } from "@/components/ui/card";
 import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
+import { SmartNoteInput } from "@/components/ui/smart-note-input";
 import { SEED_IDS } from "@/db/seed";
 import { formatVND, getErrorMessage, todayLocalYmd } from "@/lib/format";
+import {
+  validateCashflowForm,
+  type ValidationIssue,
+} from "@/lib/smartValidation";
 import { financeService } from "@/services/local/financeService";
 import type { FinancialTxType } from "@/types/domain";
 
@@ -58,6 +64,19 @@ function resolveModeToTx(mode: CashflowFormMode): {
   }
 }
 
+const KEEP_CONTEXT_STORAGE_KEY = "g77_cashflow_keep_entry_context";
+
+function loadKeepContextPref(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const raw = window.localStorage.getItem(KEEP_CONTEXT_STORAGE_KEY);
+    if (raw === null) return true;
+    return raw === "1";
+  } catch {
+    return true;
+  }
+}
+
 export function CashflowTab() {
   const queryClient = useQueryClient();
   const [formMode, setFormMode] = useState<CashflowFormMode>("expense");
@@ -65,12 +84,44 @@ export function CashflowTab() {
   const [toAccountId, setToAccountId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [amount, setAmount] = useState("");
+  const [amountParseError, setAmountParseError] = useState<string | null>(null);
   const [txDate, setTxDate] = useState(todayLocalYmd());
   const [note, setNote] = useState("");
+  const [keepEntryContext, setKeepEntryContext] = useState<boolean>(
+    loadKeepContextPref
+  );
+  const [isNoteDropdownOpen, setIsNoteDropdownOpen] = useState(false);
+
+  const toggleKeepEntryContext = (checked: boolean) => {
+    setKeepEntryContext(checked);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          KEEP_CONTEXT_STORAGE_KEY,
+          checked ? "1" : "0"
+        );
+      } catch {
+        // Bỏ qua nếu storage bị chặn
+      }
+    }
+  };
+  const [submittedValidationErrors, setSubmittedValidationErrors] = useState<
+    ValidationIssue[]
+  >([]);
+  const [duplicateConfirmedKey, setDuplicateConfirmedKey] = useState<
+    string | null
+  >(null);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
   } | null>(null);
+
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const sourceSelectRef = useRef<HTMLSelectElement | null>(null);
+  const destSelectRef = useRef<HTMLSelectElement | null>(null);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
 
   const { data: accounts = [] } = useQuery({
     queryKey: ["finance", "accounts"],
@@ -199,18 +250,139 @@ export function CashflowTab() {
               ? `Đã hoàn trả ${formatVND(created.amount)} cho nhân viên ${created.related_person} (phiếu ${created.tx_code}).`
               : `Đã ghi nhận phiếu ${created.tx_code} (${formatVND(created.amount)}) và cập nhật số dư tài khoản.`,
       });
+      // Luôn reset số tiền & nội dung trong mọi trường hợp (tuyệt đối không giữ số tiền)
       setAmount("");
+      setAmountParseError(null);
       setNote("");
+      setSubmittedValidationErrors([]);
+      setDuplicateConfirmedKey(null);
+
+      if (keepEntryContext) {
+        // Giữ lại loại giao dịch, tài khoản & danh mục hiện tại để nhập liên tiếp nhanh
+        setAccountId(selectedAccountId);
+        if (selectedToAccountId) setToAccountId(selectedToAccountId);
+        if (selectedCategoryId) setCategoryId(selectedCategoryId);
+      } else {
+        setFormMode("expense");
+        setAccountId("");
+        setToAccountId("");
+        setCategoryId("");
+        setTxDate(todayLocalYmd());
+      }
+
+      window.requestAnimationFrame(() => {
+        amountInputRef.current?.focus();
+      });
     },
     onError: (err: unknown) => {
       setFeedback({ type: "error", message: getErrorMessage(err) });
     },
   });
 
+  const liveValidation = useMemo(
+    () =>
+      validateCashflowForm({
+        formMode,
+        txType: resolved.type,
+        referenceType: resolved.reference_type,
+        accountId: selectedAccountId,
+        toAccountId: selectedToAccountId,
+        categoryId: selectedCategory?.id ?? "",
+        categoryName: resolved.showCategory
+          ? selectedCategory?.name ?? ""
+          : formMode === "staff_paid_for_shop"
+            ? "Nhân viên chi hộ"
+            : formMode === "shop_repay_staff"
+              ? "Shop trả lại tiền chi hộ"
+              : "Chuyển tiền nội bộ",
+        showCategory: resolved.showCategory,
+        amountRaw: amount,
+        amountParseError,
+        txDate,
+        note,
+        sourceAccount: selectedSourceAccount
+          ? {
+              id: selectedSourceAccount.id,
+              code: selectedSourceAccount.code,
+              name: selectedSourceAccount.name,
+              current_balance: selectedSourceAccount.current_balance,
+              owner_type: selectedSourceAccount.owner_type,
+            }
+          : null,
+        destAccount: selectedDestAccount
+          ? {
+              id: selectedDestAccount.id,
+              code: selectedDestAccount.code,
+              name: selectedDestAccount.name,
+              current_balance: selectedDestAccount.current_balance,
+              owner_type: selectedDestAccount.owner_type,
+            }
+          : null,
+        transactions,
+      }),
+    [
+      formMode,
+      resolved.type,
+      resolved.reference_type,
+      resolved.showCategory,
+      selectedAccountId,
+      selectedToAccountId,
+      selectedCategory?.id,
+      selectedCategory?.name,
+      amount,
+      amountParseError,
+      txDate,
+      note,
+      selectedSourceAccount,
+      selectedDestAccount,
+      transactions,
+    ]
+  );
+
+  const currentDupSignature = `${formMode}|${selectedAccountId}|${amount}|${txDate}|${note.trim().toLowerCase()}`;
+  const needsDuplicateConfirm =
+    liveValidation.hasDuplicateWarning &&
+    duplicateConfirmedKey !== currentDupSignature;
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (isNoteDropdownOpen) return;
     setFeedback(null);
+
+    if (!liveValidation.canSubmit) {
+      setSubmittedValidationErrors(liveValidation.errors);
+      const firstErr = liveValidation.errors[0];
+      if (firstErr?.field === "account") sourceSelectRef.current?.focus();
+      else if (firstErr?.field === "toAccount") destSelectRef.current?.focus();
+      else if (firstErr?.field === "amount") amountInputRef.current?.focus();
+      else if (firstErr?.field === "txDate") dateInputRef.current?.focus();
+      return;
+    }
+
+    setSubmittedValidationErrors([]);
+
+    // Cảnh báo nghi trùng (không chặn lưu): yêu cầu xác nhận thêm 1 nhịp để chống bấm nhầm lưu đúp
+    if (needsDuplicateConfirm) {
+      setDuplicateConfirmedKey(currentDupSignature);
+      return;
+    }
+
     createMutation.mutate();
+  };
+
+  const handleFormKeyDown = (e: KeyboardEvent<HTMLFormElement>) => {
+    // Ctrl + Enter (hoặc Cmd + Enter) để ghi sổ nhanh từ bất kỳ trường nào trong form
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      if (isNoteDropdownOpen || createMutation.isPending) return;
+      e.preventDefault();
+      formRef.current?.requestSubmit();
+      return;
+    }
+
+    // Chặn Enter vô tình ghi sổ khi đang mở danh sách gợi ý
+    if (e.key === "Enter" && isNoteDropdownOpen) {
+      e.preventDefault();
+    }
   };
 
   // Tách bạch tuyệt đối: Chuyển nội bộ & Chi hộ không tính vào Tổng Thực thu / Thực chi
@@ -393,7 +565,13 @@ export function CashflowTab() {
               </div>
             )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form
+            ref={formRef}
+            onSubmit={handleSubmit}
+            onKeyDown={handleFormKeyDown}
+            noValidate
+            className="space-y-4"
+          >
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               {/* 1. Loại giao dịch */}
               <div className="space-y-1.5">
@@ -431,8 +609,12 @@ export function CashflowTab() {
                         : "Tài khoản *"}
                 </label>
                 <select
+                  ref={sourceSelectRef}
                   value={selectedAccountId}
-                  onChange={(e) => setAccountId(e.target.value)}
+                  onChange={(e) => {
+                    setAccountId(e.target.value);
+                    setSubmittedValidationErrors([]);
+                  }}
                   className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900"
                 >
                   {sourcePool.length === 0 ? (
@@ -482,8 +664,12 @@ export function CashflowTab() {
                       : "Tài khoản đích *"}
                   </label>
                   <select
+                    ref={destSelectRef}
                     value={selectedToAccountId}
-                    onChange={(e) => setToAccountId(e.target.value)}
+                    onChange={(e) => {
+                      setToAccountId(e.target.value);
+                      setSubmittedValidationErrors([]);
+                    }}
                     className="flex h-9 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm text-slate-900"
                   >
                     {destPool.length === 0 ? (
@@ -528,9 +714,12 @@ export function CashflowTab() {
                   Số tiền (VNĐ) *
                 </label>
                 <CurrencyInput
+                  ref={amountInputRef}
                   value={amount}
                   onValueChange={setAmount}
-                  placeholder="VD: 40.000"
+                  onParseErrorChange={setAmountParseError}
+                  showWords
+                  placeholder="VD: 40.000 hoặc 40k, 1.5m"
                   className="font-semibold"
                   required
                 />
@@ -542,30 +731,122 @@ export function CashflowTab() {
                   Ngày giao dịch *
                 </label>
                 <Input
+                  ref={dateInputRef}
                   type="date"
                   value={txDate}
-                  onChange={(e) => setTxDate(e.target.value)}
+                  onChange={(e) => {
+                    setTxDate(e.target.value);
+                    setSubmittedValidationErrors([]);
+                  }}
                   required
                 />
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <Input
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Ghi chú chi tiết (VD: Ship nhập gạo đợt 1...)"
-                className="max-w-lg"
-              />
-              <Button type="submit" disabled={createMutation.isPending}>
-                <Plus className="h-4 w-4" />
-                <span>
-                  {createMutation.isPending
-                    ? "Đang ghi sổ..."
-                    : "Xác nhận & Ghi sổ"}
-                </span>
-              </Button>
+              <div className="w-full max-w-lg">
+                <SmartNoteInput
+                  ref={noteInputRef}
+                  value={note}
+                  onValueChange={setNote}
+                  transactions={transactions}
+                  currentType={resolved.type}
+                  currentCategoryId={
+                    resolved.showCategory ? selectedCategory?.id ?? null : null
+                  }
+                  currentCategoryName={
+                    resolved.showCategory
+                      ? selectedCategory?.name ?? null
+                      : formMode === "staff_paid_for_shop"
+                        ? "Nhân viên chi hộ"
+                        : formMode === "shop_repay_staff"
+                          ? "Shop trả lại tiền chi hộ"
+                          : null
+                  }
+                  onOpenChange={setIsNoteDropdownOpen}
+                  placeholder="Nội dung / Ghi chú chi tiết (gõ để hiện gợi ý lịch sử...)"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label
+                  className="inline-flex cursor-pointer select-none items-center gap-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-[#15803D]/50"
+                  title="Giữ lại Loại giao dịch, Tài khoản và Danh mục sau khi ghi (luôn xóa trống Số tiền & Nội dung)"
+                >
+                  <input
+                    type="checkbox"
+                    checked={keepEntryContext}
+                    onChange={(e) => toggleKeepEntryContext(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 accent-[#15803D]"
+                  />
+                  <span>Ghi sổ &amp; nhập tiếp</span>
+                </label>
+
+                <Button
+                  type="submit"
+                  disabled={createMutation.isPending}
+                  title="Phím tắt: Ctrl + Enter"
+                  className={
+                    liveValidation.hasDuplicateWarning &&
+                    duplicateConfirmedKey === currentDupSignature
+                      ? "bg-[#B45309] hover:bg-[#92400E]"
+                      : undefined
+                  }
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>
+                    {createMutation.isPending
+                      ? "Đang ghi sổ..."
+                      : liveValidation.hasDuplicateWarning &&
+                          duplicateConfirmedKey === currentDupSignature
+                        ? "Vẫn ghi sổ (xác nhận không trùng)"
+                        : keepEntryContext
+                          ? "Ghi sổ & nhập tiếp"
+                          : "Xác nhận & Ghi sổ"}
+                  </span>
+                  <kbd className="ml-1 hidden rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-medium sm:inline">
+                    Ctrl+↵
+                  </kbd>
+                </Button>
+              </div>
             </div>
+
+            {/* Khung Lỗi bắt buộc (màu đỏ — CHẶN ghi sổ) */}
+            {submittedValidationErrors.length > 0 && (
+              <div className="space-y-1 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-[#DC2626]">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>Vui lòng bổ sung thông tin bắt buộc trước khi ghi sổ:</span>
+                </div>
+                <ul className="list-disc pl-5 space-y-0.5 font-medium">
+                  {submittedValidationErrors.map((err) => (
+                    <li key={err.code}>{err.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Khung Cảnh báo không bắt buộc (màu vàng hổ phách — VẪN CHO PHÉP ghi sổ) */}
+            {liveValidation.warnings.length > 0 && (
+              <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50/80 px-3.5 py-2.5 text-xs text-[#B45309]">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    Cảnh báo kiểm tra (không chặn ghi sổ
+                    {liveValidation.hasDuplicateWarning &&
+                    duplicateConfirmedKey === currentDupSignature
+                      ? " — bấm lại nút Lưu hoặc Ctrl+Enter để xác nhận vẫn ghi"
+                      : ""}
+                    ):
+                  </span>
+                </div>
+                <ul className="list-disc pl-5 space-y-0.5 font-medium">
+                  {liveValidation.warnings.map((warn) => (
+                    <li key={warn.code}>{warn.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {feedback && (
               <div

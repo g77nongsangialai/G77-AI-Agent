@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CurrencyInput } from "@/components/ui/currency-input";
 import { Input } from "@/components/ui/input";
 import { formatVND, getErrorMessage } from "@/lib/format";
 import { inboxService } from "@/services/cloud/inboxService";
@@ -35,17 +36,6 @@ const BANK_QR_IMAGE = "/qr/OCB_G77.jpg";
 const BANK_ACCOUNT_NUMBER = "0218100000249005";
 const BANK_ACCOUNT_HOLDER = "Chau Thai Nhat Minh";
 
-function formatAmountInput(raw: string): string {
-  const digits = raw.replace(/\D/g, "");
-  if (!digits) return "";
-  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-}
-
-function parseAmountInput(formatted: string): number {
-  const digits = formatted.replace(/\D/g, "");
-  return digits ? Number(digits) : 0;
-}
-
 interface MobileQuickEntryPageProps {
   onExitStandalone?: () => void;
 }
@@ -56,6 +46,7 @@ export function MobileQuickEntryPage({
   const queryClient = useQueryClient();
   const [entryType, setEntryType] = useState<PendingEntryType>("expense");
   const [amount, setAmount] = useState("");
+  const [amountParseError, setAmountParseError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [relatedPerson, setRelatedPerson] = useState("");
   const [customerName, setCustomerName] = useState("");
@@ -81,7 +72,7 @@ export function MobileQuickEntryPage({
     mutationFn: () =>
       inboxService.submitQuickEntry({
         entry_type: entryType,
-        amount: parseAmountInput(amount),
+        amount: Math.round(Number(amount) || 0),
         title,
         related_person: entryType === "advance" ? relatedPerson : undefined,
         customer_name: entryType === "order" ? customerName : undefined,
@@ -110,10 +101,15 @@ export function MobileQuickEntryPage({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     setFeedback(null);
-    if (parseAmountInput(amount) < 1000) {
+    if (amountParseError) {
+      setFeedback({ type: "error", message: amountParseError });
+      return;
+    }
+    const parsedNum = Number(amount);
+    if (!Number.isSafeInteger(parsedNum) || parsedNum < 1000) {
       setFeedback({
         type: "error",
-        message: "Vui lòng nhập số tiền hợp lệ (tối thiểu 1.000 đ).",
+        message: "Vui lòng nhập số tiền hợp lệ (tối thiểu 1.000 đ, hỗ trợ gõ 40k, 1.5m).",
       });
       return;
     }
@@ -192,23 +188,23 @@ export function MobileQuickEntryPage({
             <label className="text-xs font-semibold text-slate-700">
               2. Số tiền (VNĐ) *
             </label>
-            <Input
-              type="text"
-              inputMode="numeric"
+            <CurrencyInput
               value={amount}
-              onChange={(e) => setAmount(formatAmountInput(e.target.value))}
-              placeholder="VD: 39.000"
-              className="h-12 text-lg font-bold tabular-nums"
+              onValueChange={setAmount}
+              onParseErrorChange={setAmountParseError}
+              showWords
+              placeholder="VD: 39.000 hoặc 40k, 1.5m"
+              className="h-12 text-lg font-bold"
               required
             />
             <div className="flex flex-wrap gap-1.5">
               {QUICK_AMOUNTS.map((val) => {
-                const isSelected = parseAmountInput(amount) === val;
+                const isSelected = Number(amount) === val;
                 return (
                   <button
                     key={val}
                     type="button"
-                    onClick={() => setAmount(formatAmountInput(String(val)))}
+                    onClick={() => setAmount(String(val))}
                     className={cn(
                       "rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors",
                       isSelected
